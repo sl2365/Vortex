@@ -30,6 +30,16 @@ private:
     {
     public:
         std::function<bool()> onSavedStateReset;
+        std::function<void()> onInitReset;
+        void mouseDown(const juce::MouseEvent& event) override
+        {
+            if (event.mods.isMiddleButtonDown())
+            {
+                if (onInitReset) onInitReset();
+                return;
+            }
+            juce::Slider::mouseDown(event);
+        }
         void setCentreDetent(double value, double radius)
         {
             centreDetent = value;
@@ -47,6 +57,7 @@ private:
         }
         void mouseDoubleClick(const juce::MouseEvent& event) override
         {
+            if (! event.mods.isLeftButtonDown()) return;
             if (onSavedStateReset != nullptr && onSavedStateReset())
                 return;
             juce::Slider::mouseDoubleClick(event);
@@ -73,7 +84,9 @@ private:
                 return;
             lastWheelDirection = direction;
             lastWheelTimeMs = now;
-            const int current = juce::jmax(0, getSelectedItemIndex());
+            const int previous = getSelectedItemIndex();
+            const int current = previous < 0
+                ? (direction > 0 ? -1 : getNumItems()) : previous;
             const int next = juce::jlimit(
                 0, getNumItems() - 1, current + direction);
             if (next != getSelectedItemIndex())
@@ -155,13 +168,15 @@ private:
     {
     public:
         std::function<void()> onClick;
-        void mouseDown(const juce::MouseEvent&) override
+        void mouseDown(const juce::MouseEvent& event) override
         {
-            if (onClick) onClick();
+            if (event.mods.isLeftButtonDown() && onClick)
+                onClick();
         }
     };
 
     class SequencerPanel;
+    class MidiLearnOverlay;
     class FolderTreeItem;
     class LookAndFeel final : public juce::LookAndFeel_V4
     {
@@ -196,13 +211,13 @@ private:
             return popupBorderColour;
         }
     private:
-        juce::Colour popupBorderColour { 0xff1479b8 };
+        juce::Colour popupBorderColour { 0xff357d8a };
         bool useCompactPopupFont = false;
     };
 
     VortexAudioProcessor& processor;
     LookAndFeel lookAndFeel;
-    LookAndFeel zoomMenuLookAndFeel;
+    LookAndFeel zoomMenuLookAndFeel { true };
     juce::Component content;
     std::vector<std::unique_ptr<Dial>> dials;
     std::array<Dial*, 26> effectDials {};
@@ -237,6 +252,9 @@ private:
     juce::ToggleButton presetSaveButton;
     juce::ToggleButton presetSaveAsButton;
     juce::ToggleButton presetOpenFolderButton;
+    juce::ToggleButton midiLearnButton;
+    std::unique_ptr<MidiLearnOverlay> midiLearnOverlay;
+    void setMidiLearnOpen(bool open);
     juce::ToggleButton randomButton { "!!!" };
     juce::ToggleButton sequencerButton { "SEQ" };
     std::unique_ptr<SequencerPanel> sequencerPanel;
@@ -274,6 +292,7 @@ private:
     void setSequencerOpen(bool);
     void showZoomMenu();
     void applyZoom(int percentage);
+    void setZoomAsDefault();
     void updateZoomTooltip();
     void updateSequencerTargetHighlights();
     void updateEffectBypassAppearance();
@@ -305,7 +324,7 @@ private:
     void returnKeyPressed(int) override;
     void selectedRowsChanged(int) override;
     void updateGuiTick();
-    void saveInterfaceSettings() const;
+    void saveInterfaceSettings(bool setGlobalZoom = false) const;
 
     // The editor owns the display callback; no JUCE Timer is registered.
     std::unique_ptr<juce::VBlankAttachment> guiVBlank;
@@ -320,6 +339,10 @@ private:
     bool presetBrowserOpen = false;
     bool favouritesViewSelected = false;
     bool sequencerOpen = false;
+    bool zoomMenuOpen = false;
+    juce::uint32 lastZoomMenuCloseMs = 0;
+    int defaultZoomPercent = 100;
+    int lastInstanceZoomSeen = -1;
     bool previousPresetKeyDown = false;
     bool nextPresetKeyDown = false;
     int selectedPresetBrowserColumn = 0;

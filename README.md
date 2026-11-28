@@ -184,6 +184,15 @@ The folder is created when needed. `Settings` holds interface settings such as z
 
 ---
 
+## Interface controls and MIDI Learn
+
+- **Middle-click** any supported knob to restore its original INIT/default parameter value. **Left double-click** restores the value in the loaded/saved preset state. Right or middle double-click does not trigger this preset reset.
+- **GUI Zoom:** Click the logo (hand cursor) for the compact GUI Zoom menu, 75–300% in 25% increments. Click the logo again to dismiss the popup. Ordinary resizing and menu selection affect this DAW instance; **Set as Default** is the only action that changes the global initial zoom in `Vortex_Data/Settings/Settings.ini`.
+- **Theme strip:** Fades toward both horizontal ends, with maximum opacity at THEME 50%.
+- **Sequencer Colour Lock:** Click the small padlock beside LUM to save the current HSL as the global default and lock it against subsequent effect-preset loads. Yellow means locked; grey means unlocked. Editing away from the saved HSL unlocks; returning to the saved HSL locks again. The DAW retains each instance's actual HSL and lock state. The independent default lives in `Vortex_Data/Settings/SequencerColour.xml`.
+- **MIDI Learn:** Click the MIDI socket icon immediately left of Random. Outlines highlight learnable controls. Left-click a highlighted control and move a MIDI CC to assign it; right-click to clear. Assigned controllers show a blue CC-number badge at the bottom of their knob circle or dropdown rectangle. Assignments are saved in `Vortex_Data/Settings/MidiLearn.ini` and operate with the GUI closed. Incoming CC does not cause audio-thread file access or parameter notifications.
+- **WAVEFORM/USER MIDI control:** Both sequencer dropdowns are learnable. CC 0–127 maps across the 14 generated waveforms or the current number of saved USER sequences. If USER is empty, it does nothing. The selected name and step graph update in the editor. The same stepped wheel behaviour applies to WAVEFORM, USER and DIRECTION.
+
 ## Build and development information
 
 ### Build requirements
@@ -207,7 +216,7 @@ The build script does **not** install the plug-in automatically. The documentati
 
 | Item | Value |
 |---|---|
-| Current version | **v1.24.19** |
+| Current version | **v1.25.3** |
 | Plug-in format | Windows x64 VST3 audio effect |
 | Company | Dead Channel Audio |
 | Manufacturer / plug-in codes | `sl23` / `vtx1` |
@@ -222,6 +231,6 @@ The project was developed from the stripped Dusk/Afterglow interface template. I
 
 ### Verification and compatibility
 
-The source has undergone static consistency checks, but the **v1.24.19 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all four engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
+The source has undergone static consistency checks, but the **v1.25.3 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all four engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
 
 Because Vortex has not previously been released, compatibility with older development presets and automation mappings is not guaranteed. There is no migration from the earlier prototype data-folder names.

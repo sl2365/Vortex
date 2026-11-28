@@ -127,6 +127,278 @@ float flangerFeedbackCoefficient(float percentage) noexcept
 }
 }
 
+void VortexAudioProcessor::storeColourDefaults(float hue, float saturation,
+                                                float luminance)
+{
+    hue = juce::jlimit(0.0f, 1.0f, hue);
+    saturation = juce::jlimit(0.0f, 1.0f, saturation);
+    luminance = juce::jlimit(0.2f, 1.0f, luminance);
+    juce::XmlElement xml("SequencerColour");
+    xml.setAttribute("sequencerHue", static_cast<double>(hue));
+    xml.setAttribute("sequencerSaturation", static_cast<double>(saturation));
+    xml.setAttribute("sequencerLuminance", static_cast<double>(luminance));
+    const juce::TemporaryFile temporary(
+        getSettingsDirectory().getChildFile("SequencerColour.xml"));
+    if (! xml.writeTo(temporary.getFile())
+        || ! temporary.overwriteTargetFileWithTemporary())
+        return; // Never claim the colour default is saved if disk writing fails.
+    defaultHue.store(hue, std::memory_order_relaxed);
+    defaultSaturation.store(saturation, std::memory_order_relaxed);
+    defaultLuminance.store(luminance, std::memory_order_relaxed);
+    hasColourDefault.store(true, std::memory_order_relaxed);
+}
+
+namespace
+{
+constexpr auto waveformMidiId = "sequencerWaveformAction";
+constexpr auto userWaveformMidiId = "sequencerUserWaveformAction";
+}
+
+bool VortexAudioProcessor::isMidiLearnTarget(const juce::String& id) const
+{
+    return id == waveformMidiId || id == userWaveformMidiId
+        || parameters.getParameter(id) != nullptr;
+}
+
+void VortexAudioProcessor::loadMidiMappings()
+{
+    juce::StringArray lines;
+    lines.addLines(getSettingsDirectory().getChildFile("MidiLearn.ini")
+                       .loadFileAsString());
+    for (const auto& line : lines)
+    {
+        const auto id = line.upToFirstOccurrenceOf("=", false, false).trim();
+        const auto ccText = line.fromFirstOccurrenceOf("=", false, false).trim();
+        if (! isMidiLearnTarget(id) || ccText.isEmpty()
+            || ! ccText.containsOnly("0123456789"))
+            continue;
+        const int cc = ccText.getIntValue();
+        if (! juce::isPositiveAndBelow(cc, midiCCCount)) continue;
+        for (auto& other : midiMapping)
+            if (other == id) other.clear();
+        midiMapping[static_cast<size_t>(cc)] = id;
+    }
+}
+
+void VortexAudioProcessor::saveMidiMappings() const
+{
+    juce::String text = "[MidiLearn]\n";
+    for (int cc = 0; cc < midiCCCount; ++cc)
+        if (midiMapping[static_cast<size_t>(cc)].isNotEmpty())
+            text += midiMapping[static_cast<size_t>(cc)] + "="
+                + juce::String(cc) + "\n";
+    getSettingsDirectory().getChildFile("MidiLearn.ini").replaceWithText(text);
+}
+
+int VortexAudioProcessor::getMidiLearnCC(const juce::String& id) const
+{
+    for (int cc = 0; cc < midiCCCount; ++cc)
+        if (midiMapping[static_cast<size_t>(cc)] == id) return cc;
+    return -1;
+}
+
+void VortexAudioProcessor::updateMidiCapture()
+{
+    const bool needed = midiArmedId.isNotEmpty() ||
+        std::any_of(midiMapping.begin(), midiMapping.end(),
+            [](const juce::String& id) { return id.isNotEmpty(); });
+    midiCaptureEnabled.store(needed, std::memory_order_release);
+    if (needed)
+    {
+        if (! isTimerRunning()) startTimerHz(60);
+    }
+    else stopTimer();
+}
+
+void VortexAudioProcessor::armMidiLearn(const juce::String& id)
+{
+    if (! isMidiLearnTarget(id)) return;
+    midiArmAfter = midiLatest.load(std::memory_order_acquire) >> 14;
+    midiArmedId = id;
+    updateMidiCapture();
+}
+
+void VortexAudioProcessor::cancelMidiLearn()
+{
+    midiArmedId.clear();
+    updateMidiCapture();
+}
+
+void VortexAudioProcessor::clearMidiLearn(const juce::String& id)
+{
+    if (midiArmedId == id) midiArmedId.clear();
+    const int cc = getMidiLearnCC(id);
+    if (cc >= 0)
+    {
+        midiMapping[static_cast<size_t>(cc)].clear();
+        saveMidiMappings();
+    }
+    updateMidiCapture();
+}
+
+void VortexAudioProcessor::captureMidiCC(const juce::MidiBuffer& midi) noexcept
+{
+    if (! midiCaptureEnabled.load(std::memory_order_acquire)) return;
+    for (const auto event : midi)
+    {
+        if (event.numBytes != 3 || (event.data[0] & 0xf0) != 0xb0) continue;
+        const int cc = event.data[1] & 0x7f;
+        if (cc >= midiCCCount) continue;
+        const auto packed = (++midiSerial << 14)
+            | (static_cast<std::uint64_t>(cc) << 7)
+            | static_cast<std::uint64_t>(event.data[2] & 0x7f);
+        midiIncoming[static_cast<size_t>(cc)].store(packed,
+            std::memory_order_release);
+        midiLatest.store(packed, std::memory_order_release);
+    }
+}
+
+void VortexAudioProcessor::timerCallback()
+{
+    const auto latest = midiLatest.load(std::memory_order_acquire);
+    if (latest == midiLastDrained) return;
+    midiLastDrained = latest;
+    if (midiArmedId.isNotEmpty() && (latest >> 14) > midiArmAfter)
+    {
+        const auto cc = static_cast<size_t>((latest >> 7) & 0x7f);
+        if (cc < midiMapping.size())
+        {
+            for (auto& id : midiMapping)
+                if (id == midiArmedId) id.clear();
+            midiMapping[cc] = midiArmedId;
+            midiArmedId.clear();
+            saveMidiMappings();
+            applyMidiLearnValue(midiMapping[cc], static_cast<int>(latest & 0x7f));
+            midiConsumed[cc] = latest;
+        }
+    }
+    for (size_t cc = 0; cc < midiIncoming.size(); ++cc)
+    {
+        const auto event = midiIncoming[cc].load(std::memory_order_acquire);
+        if (event == midiConsumed[cc]) continue;
+        midiConsumed[cc] = event;
+        if (midiMapping[cc].isNotEmpty())
+            applyMidiLearnValue(midiMapping[cc], static_cast<int>(event & 0x7f));
+    }
+}
+
+void VortexAudioProcessor::setMidiParameterActual(
+    juce::RangedAudioParameter* parameter, float value)
+{
+    if (parameter == nullptr || ! std::isfinite(value)) return;
+    const auto range = parameter->getNormalisableRange();
+    const float snapped = range.snapToLegalValue(
+        juce::jlimit(range.start, range.end, value));
+    const float norm = parameter->convertTo0to1(snapped);
+    if (std::abs(norm - parameter->getValue()) <= 0.00001f) return;
+    parameter->beginChangeGesture();
+    parameter->setValueNotifyingHost(norm);
+    parameter->endChangeGesture();
+}
+
+void VortexAudioProcessor::refreshUserSequences()
+{
+    userSequenceRefreshTime = juce::Time::getMillisecondCounter();
+    juce::Array<juce::File> files;
+    getSequencesDirectory().findChildFiles(files, juce::File::findFiles,
+                                            false, "*.vortexseq");
+    std::sort(files.begin(), files.end(), [](const juce::File& a,
+                                               const juce::File& b)
+    {
+        return a.getFileNameWithoutExtension().compareNatural(
+            b.getFileNameWithoutExtension(), true) < 0;
+    });
+    userSequenceFiles = std::move(files);
+    int actualIndex = -1;
+    for (int i = 0; i < userSequenceFiles.size(); ++i)
+        if (userSequenceFiles[i].getFullPathName() == selectedUserSequencePath)
+            actualIndex = i;
+    selectedUserIndex.store(actualIndex, std::memory_order_relaxed);
+    if (actualIndex < 0) selectedUserSequencePath.clear();
+}
+
+void VortexAudioProcessor::selectWaveform(int index)
+{
+    if (! juce::isPositiveAndBelow(index, 14)) return;
+    // A repeated CC in the same range must not rewrite the steps.
+    if (selectedWaveformIndex.load(std::memory_order_relaxed) == index) return;
+    const auto* bipolar = parameters.getRawParameterValue("sequencerBipolar");
+    const auto values = vortex::sequencer::makeWaveform(
+        static_cast<vortex::sequencer::Waveform>(index),
+        bipolar != nullptr && bipolar->load() >= 0.5f);
+    for (int step = 0; step < vortex::sequencer::stepCount; ++step)
+        setMidiParameterActual(parameters.getParameter(
+            vortex::sequencer::stepParameterId(step)),
+            values[static_cast<size_t>(step)]);
+    selectedWaveformIndex.store(index, std::memory_order_relaxed);
+    selectedUserSequencePath.clear();
+    selectedUserIndex.store(-1, std::memory_order_relaxed);
+}
+
+bool VortexAudioProcessor::selectUserSequence(int index)
+{
+    if (! juce::isPositiveAndBelow(index, userSequenceFiles.size())) return false;
+    const auto file = userSequenceFiles[index];
+    if (file.getFullPathName() == selectedUserSequencePath) return true;
+    const auto xml = juce::XmlDocument::parse(file);
+    if (xml == nullptr || ! xml->hasTagName("VortexSequence")) return false;
+    if (xml->hasAttribute("gateShort"))
+        setMidiParameterActual(parameters.getParameter("sequencerGateShortLength"),
+            static_cast<float>(xml->getDoubleAttribute("gateShort", 0.5)));
+    if (xml->hasAttribute("gateLong"))
+        setMidiParameterActual(parameters.getParameter("sequencerGateLongLength"),
+            static_cast<float>(xml->getDoubleAttribute("gateLong", 0.9)));
+    for (auto* stepXml : xml->getChildWithTagNameIterator("Step"))
+    {
+        const int step = stepXml->getIntAttribute("index", -1);
+        if (! juce::isPositiveAndBelow(step, vortex::sequencer::stepCount)) continue;
+        setMidiParameterActual(parameters.getParameter(
+            vortex::sequencer::stepParameterId(step)),
+            static_cast<float>(stepXml->getDoubleAttribute("value", 1.0)));
+        if (stepXml->hasAttribute("gate"))
+            setMidiParameterActual(parameters.getParameter(
+                vortex::sequencer::gateStepParameterId(step)),
+                static_cast<float>(stepXml->getDoubleAttribute("gate", 3.0)));
+    }
+    selectedUserSequencePath = file.getFullPathName();
+    selectedUserIndex.store(index, std::memory_order_relaxed);
+    selectedWaveformIndex.store(-1, std::memory_order_relaxed);
+    return true;
+}
+
+void VortexAudioProcessor::applyMidiLearnValue(const juce::String& id, int value)
+{
+    value = juce::jlimit(0, 127, value);
+    if (id == waveformMidiId)
+    {
+        const int index = value * 14 / 128;
+        if (index != selectedWaveformIndex.load(std::memory_order_relaxed))
+            selectWaveform(index);
+        return;
+    }
+    if (id == userWaveformMidiId)
+    {
+        if (juce::Time::getMillisecondCounter() - userSequenceRefreshTime >= 1000u)
+            refreshUserSequences();
+        const int count = userSequenceFiles.size();
+        if (count <= 0) return;
+        const int index = static_cast<int>(static_cast<std::int64_t>(value)
+                                            * count / 128);
+        if (index >= 0 && index < count)
+            selectUserSequence(index);
+        return;
+    }
+    if (auto* parameter = parameters.getParameter(id))
+    {
+        const float snapped = parameter->convertTo0to1(
+            parameter->convertFrom0to1(static_cast<float>(value) / 127.0f));
+        if (std::abs(parameter->getValue() - snapped) <= 0.00001f) return;
+        parameter->beginChangeGesture();
+        parameter->setValueNotifyingHost(snapped);
+        parameter->endChangeGesture();
+    }
+}
+
 VortexAudioProcessor::VortexAudioProcessor()
     : AudioProcessor(BusesProperties()
           .withInput("Input", juce::AudioChannelSet::stereo(), true)
@@ -134,11 +406,51 @@ VortexAudioProcessor::VortexAudioProcessor()
       parameters(*this, nullptr, "VortexParameters", createParameterLayout())
 {
     bindParameterPointers();
+    for (auto& event : midiIncoming)
+        event.store(0, std::memory_order_relaxed);
     for (auto& value : sequencerAnimatedNormalised)
         value.store(-1.0f, std::memory_order_relaxed);
     parameters.state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     setSavedParameterState(parameters.copyState());
     getSettingsDirectory().createDirectory();
+    refreshUserSequences();
+    loadMidiMappings();
+    updateMidiCapture();
+    // Identical persistent HSL colour file contract to Transform v1.43.25.
+    const auto colourXml = juce::XmlDocument::parse(
+        getSettingsDirectory().getChildFile("SequencerColour.xml"));
+    if (colourXml != nullptr && colourXml->hasTagName("SequencerColour"))
+    {
+        const std::array<const char*, 3> ids {
+            "sequencerHue", "sequencerSaturation", "sequencerLuminance" };
+        std::array<float, 3> values {};
+        bool valid = true;
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            if (! colourXml->hasAttribute(ids[i])) { valid = false; break; }
+            const double value = colourXml->getDoubleAttribute(ids[i]);
+            if (! std::isfinite(value)
+                || value < (i == 2 ? 0.2 : 0.0) - 0.00001
+                || value > 1.0) { valid = false; break; }
+            values[i] = static_cast<float>(value);
+        }
+        if (valid)
+        {
+            defaultHue.store(values[0], std::memory_order_relaxed);
+            defaultSaturation.store(values[1], std::memory_order_relaxed);
+            defaultLuminance.store(values[2], std::memory_order_relaxed);
+            hasColourDefault.store(true, std::memory_order_relaxed);
+            // New instances start with the globally saved colour; DAW
+            // state restoration subsequently restores the instance colour.
+            const std::array<const char*, 3> colourIds {
+                "sequencerHue", "sequencerSaturation", "sequencerLuminance" };
+            for (size_t i = 0; i < colourIds.size(); ++i)
+                setMidiParameterActual(parameters.getParameter(colourIds[i]),
+                    values[i]);
+            colourLocked.store(true, std::memory_order_relaxed);
+            setSavedParameterState(parameters.copyState());
+        }
+    }
     getPresetsDirectory().createDirectory();
     getSequencesDirectory().createDirectory();
 }
@@ -243,6 +555,19 @@ juce::Result VortexAudioProcessor::loadPresetFromFile(
             "This preset does not use the current Vortex schema.");
 
     restored.removeProperty("currentPresetPath", nullptr);
+    if (isColourLocked())
+    {
+        const auto defaults = getColourDefaults();
+        const std::array<const char*, 3> ids
+            { "sequencerHue", "sequencerSaturation", "sequencerLuminance" };
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < restored.getNumChildren(); ++j)
+            {
+                auto child = restored.getChild(j);
+                if (child.getProperty("id").toString() == ids[static_cast<size_t>(i)])
+                    child.setProperty("value", defaults[static_cast<size_t>(i)], nullptr);
+            }
+    }
     setSavedParameterState(restored);
     parameters.replaceState(restored);
     parameters.state.setProperty(
@@ -998,6 +1323,9 @@ void VortexAudioProcessor::processBlock(
     const int activeChannels = juce::jmin(channelCount, hostChannels);
     for (int channel = activeChannels; channel < hostChannels; ++channel)
         buffer.clear(channel, 0, sampleCount);
+    // MIDI CC capture is editor-independent, including zero-length blocks.
+    // Only atomics are touched here; disk and host work run in timerCallback.
+    captureMidiCC(midi);
     if (sampleCount <= 0 || activeChannels <= 0)
         return;
     if (pendingProcessingReset.exchange(false, std::memory_order_acq_rel))
@@ -2106,6 +2434,8 @@ void VortexAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
 {
     auto state = parameters.copyState();
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
+    state.setProperty("instanceGuiZoom", getInstanceZoom(), nullptr);
+    state.setProperty("instanceColourLocked", isColourLocked(), nullptr);
     if (const auto xml = state.createXml())
         copyXmlToBinary(*xml, destination);
 }
@@ -2119,8 +2449,20 @@ void VortexAudioProcessor::setStateInformation(const void* data, int size)
     if (static_cast<int>(state.getProperty("schemaVersion", 0))
         != stateSchemaVersion)
         return;
+    // Ordinary preset files never include instanceGuiZoom.
+    const int restoredZoom = static_cast<int>(state.getProperty(
+        "instanceGuiZoom", -1));
+    if (restoredZoom >= 75 && restoredZoom <= 300)
+        setInstanceZoom(restoredZoom);
+    state.removeProperty("instanceGuiZoom", nullptr);
+    const bool restoredColourLock = static_cast<bool>(
+        state.getProperty("instanceColourLocked", false));
+    state.removeProperty("instanceColourLocked", nullptr);
     setSavedParameterState(state);
     parameters.replaceState(state);
+    // The explicit per-instance lock state wins over any HSL listeners
+    // triggered by the parameter-state replacement.
+    setColourLocked(restoredColourLock);
     pendingProcessingReset.store(true, std::memory_order_release);
 }
 

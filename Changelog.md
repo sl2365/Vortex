@@ -1,5 +1,32 @@
 # Vortex — Changelog
 
+## 1.25.3 — Match Transform's sequencer drag handles — 28 November 2026
+
+- Replace the custom four-dot vector `::` markers next to sequencer-draggable parameter labels with Transform v1.43.25's actual font-glyph `::` rendering, spacing and fitting logic.
+- Keep captions centred over the knobs, retain sequencer drag behaviour, target highlight colours and all current panel geometry.
+- No DSP, MIDI Learn, presets, GUI zoom, theme, resource assets or processor changes. Source ZIP excludes Resources.
+
+## 1.25.2 — Transform-matched yellow button style — 28 November 2026
+
+- Apply Transform v1.43.25's yellow-active rendering to Vortex's existing PRESET, SEQ, MIDI Learn and sequencer START/END link buttons: dark amber-brown fill (#47432C), gold outline and gold foreground rather than the bright solid-yellow fill.
+- Keep the existing inactive button style, sizes, layout, click behaviour, controls, MIDI Learn, sequencer and audio DSP unchanged.
+- Preserve the confirmed JUCE image-lifetime shutdown repair. Source package excludes all Resources files.
+
+## 1.25.1 — MSVC build corrections — 28 November 2026
+
+- Change the sequencer DIRECTION dropdown to the shared `SteppedComboBox` type, matching Transform and fixing the mixed pointer initializer-list compiler errors (C3535/C2440) in `PluginEditor.cpp`.
+- Use the shared `DetentedSlider` for HUE, SAT and LUM, matching Transform and resolving C2664 errors from the saved-state/factory reset handlers.
+- Save `- Build.bat` with Windows CRLF line endings to keep failure labels and double-click build behavior reliable.
+- No changes to audio DSP, MIDI mapping logic, layout, sequencer engine or local `Resources`.
+
+## 1.25.0 — Shared interface and MIDI Learn updates — 28 November 2026
+
+- Match Transform v1.43.25's MIDI Learn architecture and control overlay: 26px vector MIDI icon, outlined controls, bottom-centred CC badges, learn/clear interactions, persistent `MidiLearn.ini`, and editor-independent CC processing. Extend learning to WAVEFORM and USER with dynamic list sizes and message-thread-only sequence loads.
+- Match its compact GUI Zoom popup (75px minimum, 19px rows), titled GUI Zoom, logo-sized hand-cursor hotspot and click-to-toggle dismissal. Save zoom in DAW instance state; only Set as Default updates global Settings.ini.
+- Add the small HSL colour lock to the right of LUM, retaining a global default colour independently from effect presets and storing the lock state per instance. Keep fully opaque dark effect panels.
+- Add middle-click factory reset, constrain preset-state reset to left double-click, unify menu border colour, brighten active PRESET/SEQ/Start-End-link controls, and fade the top theme strip to both sides.
+- Preserve the existing DSP, voice behaviour, CPU optimisations, sequencer engine and VST3 ImageCache shutdown repair. Resources are never included in source updates.
+
 ## 1.24.19 — More expressive multi-voice Doubler Detune — 20 November 2026
 
 - Make the eight Doubler detune offsets less symmetrically paired while retaining the maximum +/-36 cents and the original first two voice offsets.

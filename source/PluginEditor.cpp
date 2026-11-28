@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "MidiLearnIcon.h"
 #include <BinaryData.h>
 #include <algorithm>
 #include <cmath>
@@ -1058,6 +1059,21 @@ public:
             setTooltip("Drop a Vortex knob label here. The small knob sets that target's individual modulation depth.");
         }
 
+        void visitMidiDepths(const std::function<void(juce::Component&,
+                             const juce::String&, juce::Rectangle<int>, bool)>& visit)
+        {
+            const auto slots = assignedSlots();
+            for (int row = firstVisibleRow;
+                 row < static_cast<int>(slots.size())
+                     && row < firstVisibleRow + visibleRowCount(); ++row)
+            {
+                const int slot = slots[static_cast<size_t>(row)];
+                if (depths[static_cast<size_t>(slot)] == nullptr) continue;
+                visit(*this, vortex::sequencer::targetDepthParameterId(slot),
+                      depthBoundsForVisibleRow(row - firstVisibleRow), true);
+            }
+        }
+
         bool isInterestedInDragSource(const SourceDetails& details) override
         {
             const auto description = details.description.toString();
@@ -1233,6 +1249,30 @@ public:
 
         void mouseDown(const juce::MouseEvent& event) override
         {
+            // The target depths are custom-painted knobs, so give them the
+            // same middle-button factory reset as ordinary JUCE sliders.
+            if (event.mods.isMiddleButtonDown())
+            {
+                const int row = event.y >= 20
+                    ? (event.y - 20) / rowHeight + firstVisibleRow : -1;
+                const auto slots = assignedSlots();
+                if (juce::isPositiveAndBelow(row, static_cast<int>(slots.size())))
+                {
+                    const int slot = slots[static_cast<size_t>(row)];
+                    if (depthBoundsForVisibleRow(row - firstVisibleRow)
+                            .contains(event.getPosition()))
+                    {
+                        if (auto* depth = depths[static_cast<size_t>(slot)])
+                        {
+                            depth->beginChangeGesture();
+                            depth->setValueNotifyingHost(depth->getDefaultValue());
+                            depth->endChangeGesture();
+                        }
+                        repaint();
+                    }
+                }
+                return;
+            }
             if (randomButtonBounds().contains(event.getPosition()))
             {
                 randomiseTargets();
@@ -1306,6 +1346,7 @@ public:
 
         void mouseDoubleClick(const juce::MouseEvent& event) override
         {
+            if (! event.mods.isLeftButtonDown()) return;
             const int row = (event.y - 20) / rowHeight + firstVisibleRow;
             const auto slots = assignedSlots();
             if (event.y < 20
@@ -1563,6 +1604,25 @@ public:
         addMouseListener(this, true);
         addAndMakeVisible(grid);
         addAndMakeVisible(targets);
+        colourLockButton.setName("Sequencer Colour Lock");
+        colourLockButton.setButtonText({});
+        colourLockButton.setClickingTogglesState(false);
+        colourLockButton.getProperties().set("mixLockIcon", true);
+        colourLockButton.getProperties().set(
+            "activeColour", knobIndicatorColour.toString());
+        colourLockButton.setTooltip(
+            "Save the current HSL as the default colour; lock it against presets");
+        colourLockButton.onClick = [this]
+        {
+            const bool locked = ! processor.isColourLocked();
+            if (locked)
+                processor.storeColourDefaults(
+                    static_cast<float>(colourSlider.getValue()),
+                    static_cast<float>(saturationSlider.getValue()),
+                    static_cast<float>(luminanceSlider.getValue()));
+            processor.setColourLocked(locked);
+        };
+        addAndMakeVisible(colourLockButton);
         const std::array<juce::Component*, 33> components
         {{ &hostSync, &enabledButton, &bipolarButton,
            &animateButton, &gateModeButton,
@@ -1646,6 +1706,9 @@ public:
         rangeLinkButton.setClickingTogglesState(true);
         rangeLinkButton.getProperties().set("rangeLinkIcon", true);
         rangeLinkButton.getProperties().set("compactRangeLink", true);
+        rangeLinkButton.getProperties().set("yellowActive", true);
+        rangeLinkButton.getProperties().set("activeColour",
+            knobIndicatorColour.toString());
         rangeLinkButton.getProperties().set("activeColour",
                                              controlAccentColour.toString());
         nudgeLeft.onClick = [this] { grid.nudge(-1); };
@@ -1737,14 +1800,16 @@ public:
         waveformBox.addItem("Square Double", 12);
         waveformBox.addItem("Pulse 75", 13);
         waveformBox.addItem("Pulse 75 Double", 14);
+        waveformBox.getProperties().set("midiLearnId", "sequencerWaveformAction");
+        userSequenceBox.getProperties().set("midiLearnId", "sequencerUserWaveformAction");
+        directionBox.getProperties().set("midiLearnId", "sequencerDirection");
         waveformBox.setTextWhenNothingSelected("WAVEFORM");
         waveformBox.onChange = [this]
         {
             const int selected = waveformBox.getSelectedItemIndex();
             if (selected >= 0)
-                grid.applyWaveform(
-                    static_cast<vortex::sequencer::Waveform>(selected));
-            waveformBox.setSelectedId(0, juce::dontSendNotification);
+                processor.selectWaveform(selected);
+            grid.repaint();
         };
 
         directionBox.addItemList(
@@ -1801,6 +1866,11 @@ public:
             negativeModeAttachment->sendInitialUpdate();
             syncPolarityFromParameters();
         }
+        hostSync.getProperties().set("midiLearnId", "sequencerHostSync");
+        enabledButton.getProperties().set("midiLearnId", "sequencerEnabled");
+        bipolarButton.getProperties().set("midiLearnId", "sequencerBipolar");
+        rangeLinkButton.getProperties().set("midiLearnId", "sequencerRangeLink");
+        gateModeButton.getProperties().set("midiLearnId", "sequencerGateMode");
         rangeLinkAttachment = std::make_unique<
             juce::AudioProcessorValueTreeState::ButtonAttachment>(
                 processor.parameters, "sequencerRangeLink", rangeLinkButton);
@@ -1858,7 +1928,7 @@ public:
         colourSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         colourSlider.setRange(0.0, 1.0, 0.001);
         colourSlider.setValue(0.5, juce::dontSendNotification);
-        colourSlider.onValueChange = [this] { updateAccent(); };
+        colourSlider.onValueChange = [this] { updateAccent(); syncColourLockFromEdit(); };
         colourSlider.setDoubleClickReturnValue(true, 0.5);
         saturationSlider.setSliderStyle(
             juce::Slider::RotaryHorizontalVerticalDrag);
@@ -1866,7 +1936,7 @@ public:
             juce::Slider::NoTextBox, false, 0, 0);
         saturationSlider.setRange(0.0, 1.0, 0.001);
         saturationSlider.setValue(0.5, juce::dontSendNotification);
-        saturationSlider.onValueChange = [this] { updateAccent(); };
+        saturationSlider.onValueChange = [this] { updateAccent(); syncColourLockFromEdit(); };
         saturationSlider.setDoubleClickReturnValue(true, 0.5);
         luminanceSlider.setSliderStyle(
             juce::Slider::RotaryHorizontalVerticalDrag);
@@ -1874,7 +1944,7 @@ public:
             juce::Slider::NoTextBox, false, 0, 0);
         luminanceSlider.setRange(0.2, 1.0, 0.001);
         luminanceSlider.setValue(0.5, juce::dontSendNotification);
-        luminanceSlider.onValueChange = [this] { updateAccent(); };
+        luminanceSlider.onValueChange = [this] { updateAccent(); syncColourLockFromEdit(); };
         luminanceSlider.setDoubleClickReturnValue(true, 0.5);
 
         colourAttachment = makeSliderAttachment(
@@ -1895,6 +1965,9 @@ public:
             "sequencerGateShortLength", shortGateSlider);
         longGateAttachment = makeSliderAttachment(
             "sequencerGateLongLength", longGateSlider);
+        configureSavedReset(colourSlider, "sequencerHue");
+        configureSavedReset(saturationSlider, "sequencerSaturation");
+        configureSavedReset(luminanceSlider, "sequencerLuminance");
         configureSavedReset(rateSlider, "sequencerRate");
         configureSavedReset(startSlider, "sequencerStart");
         configureSavedReset(endSlider, "sequencerEnd");
@@ -1959,9 +2032,17 @@ public:
 
         grid.onSaveRequested = [this] { saveUserSequence(); };
         userSequenceBox.setTextWhenNothingSelected("USER");
-        userSequenceBox.onChange = [this] { loadSelectedUserSequence(); };
+        userSequenceBox.onChange = [this]
+        {
+            const int selected = userSequenceBox.getSelectedItemIndex();
+            if (selected >= 0)
+                processor.selectUserSequence(selected);
+            grid.repaint();
+        };
         refreshUserSequences();
         updateAccent();
+        colourLockButton.setToggleState(processor.isColourLocked(),
+                                        juce::dontSendNotification);
     }
 
     ~SequencerPanel() override
@@ -2045,8 +2126,39 @@ public:
         update(shortGateLabel);
         update(longGateLabel);
     }
+    void visitMidiDepths(const std::function<void(juce::Component&,
+                         const juce::String&, juce::Rectangle<int>, bool)>& visit)
+    {
+        if (targets.isShowing()) targets.visitMidiDepths(visit);
+    }
+
     void timerTick()
     {
+        const int requestedWave = processor.getMidiWaveformIndex();
+        if (requestedWave >= 0 && requestedWave < waveformBox.getNumItems())
+        {
+            if (requestedWave != waveformBox.getSelectedItemIndex())
+                waveformBox.setSelectedItemIndex(requestedWave,
+                    juce::dontSendNotification);
+            if (userSequenceBox.getSelectedItemIndex() >= 0)
+                userSequenceBox.setSelectedId(0, juce::dontSendNotification);
+        }
+        const int requestedUser = processor.getMidiUserIndex();
+        if (requestedUser >= 0)
+        {
+            if (requestedUser != userSequenceBox.getSelectedItemIndex())
+            {
+                refreshUserSequences();
+                if (requestedUser < userSequenceBox.getNumItems())
+                    userSequenceBox.setSelectedItemIndex(requestedUser,
+                        juce::dontSendNotification);
+            }
+            if (waveformBox.getSelectedItemIndex() >= 0)
+                waveformBox.setSelectedId(0, juce::dontSendNotification);
+        }
+        const bool locked = processor.isColourLocked();
+        if (locked != colourLockButton.getToggleState())
+            colourLockButton.setToggleState(locked, juce::dontSendNotification);
         updateSequencerControlEnablement();
         if (! updatingPolarityParameters)
             syncPolarityFromParameters();
@@ -2126,6 +2238,7 @@ public:
         colourSlider.setBounds(781, 29, 30, 30);
         saturationSlider.setBounds(819, 29, 30, 30);
         luminanceSlider.setBounds(857, 29, 30, 30);
+        colourLockButton.setBounds(885, 10, 14, 14);
         enabledButton.setBounds(20, 88, 34, 24);
         bipolarButton.setBounds(56, 88, 84, 24);
         attackLabel.setBounds(16, 118, 68, 13);
@@ -2349,12 +2462,20 @@ private:
     std::unique_ptr<SliderAttachment> makeSliderAttachment(
         const juce::String& id, juce::Slider& slider)
     {
+        slider.getProperties().set("midiLearnId", id);
         return std::make_unique<SliderAttachment>(processor.parameters,
                                                    id, slider);
     }
 
     void configureSavedReset(DetentedSlider& slider, juce::String id)
     {
+        if (auto* parameter = processor.parameters.getParameter(id))
+            slider.onInitReset = [parameter]
+            {
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost(parameter->getDefaultValue());
+                parameter->endChangeGesture();
+            };
         slider.onSavedStateReset = [this, &slider, id = std::move(id)]
         {
             const auto saved = processor.getSavedParameterValue(id);
@@ -2363,6 +2484,19 @@ private:
             slider.setValue(*saved, juce::sendNotificationSync);
             return true;
         };
+    }
+
+    void syncColourLockFromEdit()
+    {
+        if (restoringColourProgrammatically)
+            return;
+        const auto defaults = processor.getColourDefaults();
+        const bool matches = processor.hasSavedColourDefault()
+            && std::abs(colourSlider.getValue() - defaults[0]) < 0.0006
+            && std::abs(saturationSlider.getValue() - defaults[1]) < 0.0006
+            && std::abs(luminanceSlider.getValue() - defaults[2]) < 0.0006;
+        processor.setColourLocked(matches);
+        colourLockButton.setToggleState(matches, juce::dontSendNotification);
     }
 
     void updateAccent()
@@ -2426,6 +2560,7 @@ private:
 
     void refreshUserSequences()
     {
+        processor.refreshUserSequences();
         const auto selectedText = userSequenceBox.getText();
         userSequenceFiles.clear();
         const auto directory = VortexAudioProcessor::getSequencesDirectory();
@@ -2443,8 +2578,14 @@ private:
             userSequenceBox.addItem(
                 userSequenceFiles[index].getFileNameWithoutExtension(),
                 index + 1);
-        userSequenceBox.setTextWhenNothingSelected(
-            selectedText.isNotEmpty() ? selectedText : "USER");
+        userSequenceBox.setTextWhenNothingSelected("USER");
+        for (int index = 0; index < userSequenceBox.getNumItems(); ++index)
+            if (userSequenceBox.getItemText(index) == selectedText)
+            {
+                userSequenceBox.setSelectedItemIndex(index,
+                    juce::dontSendNotification);
+                break;
+            }
     }
 
     void loadSelectedUserSequence()
@@ -2546,9 +2687,9 @@ private:
     juce::ToggleButton animateButton;
     juce::ToggleButton gateModeButton;
     juce::ToggleButton rangeLinkButton;
-    juce::ComboBox waveformBox;
-    juce::ComboBox userSequenceBox;
-    juce::ComboBox directionBox;
+    SteppedComboBox waveformBox;
+    SteppedComboBox userSequenceBox;
+    SteppedComboBox directionBox;
     juce::ToggleButton nudgeLeft;
     juce::ToggleButton nudgeRight;
     juce::ToggleButton gateNudgeLeft;
@@ -2570,9 +2711,11 @@ private:
     ParameterDragLabel moveLabel;
     ParameterDragLabel shortGateLabel;
     ParameterDragLabel longGateLabel;
-    juce::Slider colourSlider;
-    juce::Slider saturationSlider;
-    juce::Slider luminanceSlider;
+    DetentedSlider colourSlider;
+    DetentedSlider saturationSlider;
+    DetentedSlider luminanceSlider;
+    juce::ToggleButton colourLockButton;
+    bool restoringColourProgrammatically = false;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>
         hostSyncAttachment, enabledAttachment,
         rangeLinkAttachment;
@@ -2760,7 +2903,7 @@ void VortexAudioProcessorEditor::ParameterDragLabel::paint(
     const auto caption = dragHandleOnly ? juce::String()
                                         : getText().trim();
     graphics.setColour(colour);
-    const auto labelFont = getFont();
+    auto labelFont = getFont();
     graphics.setFont(labelFont);
     if (caption.isEmpty())
     {
@@ -2772,8 +2915,15 @@ void VortexAudioProcessorEditor::ParameterDragLabel::paint(
     // Keep the caption itself centred over its knob.  The drag marker belongs
     // to this same label component, but sits one measured space outside the
     // centred caption so it cannot pull the visible control name sideways.
-    graphics.drawFittedText(caption, getLocalBounds(),
-                            getJustificationType(), 1, 0.72f);
+    // Fit the caption AND its marker as one measured unit. Reserve symmetric
+    // room so the caption remains centred on the knob even in narrow labels.
+    const float fullWidth = juce::GlyphArrangement::getStringWidth(labelFont, caption)
+        + 2.0f * juce::GlyphArrangement::getStringWidth(labelFont, ":: ") + 6.0f;
+    const float fit = juce::jmin(1.0f, static_cast<float>(getWidth()) / fullWidth);
+    if (fit < 1.0f)
+        labelFont = labelFont.withHorizontalScale(labelFont.getHorizontalScale() * fit);
+    graphics.setFont(labelFont);
+    graphics.drawText(caption, getLocalBounds(), getJustificationType(), false);
     const float captionWidth = juce::GlyphArrangement::getStringWidth(
         labelFont, caption);
     const float markerAdvance = juce::GlyphArrangement::getStringWidth(
@@ -2784,20 +2934,15 @@ void VortexAudioProcessorEditor::ParameterDragLabel::paint(
     const float markerX = dragHandleRight
         ? captionLeft + captionWidth + gap
         : captionLeft - gap - markerAdvance;
-    // Four vector dots rather than a clipped tiny font glyph: preserve the
-    // two-colon sequencer drag handle at every zoom without shrinking text.
-    const float markerLeft = juce::jlimit(2.0f,
-        juce::jmax(2.0f, static_cast<float>(getWidth()) - 9.0f), markerX);
-    constexpr float dotDiameter = 1.8f;
-    constexpr float columnGap = 3.4f;
-    const float topDot = static_cast<float>(getHeight()) * 0.32f;
-    const float bottomDot = static_cast<float>(getHeight()) * 0.67f;
-    for (int column = 0; column < 2; ++column)
-    {
-        const float dotX = markerLeft + columnGap * column;
-        graphics.fillEllipse(dotX, topDot, dotDiameter, dotDiameter);
-        graphics.fillEllipse(dotX, bottomDot, dotDiameter, dotDiameter);
-    }
+    // Give the glyphs a little drawing room beyond their typographic advance;
+    // otherwise JUCE can clip the outer colon at small GUI scales.
+    constexpr float markerPadding = 2.0f;
+    const int markerLeft = juce::jlimit(0, juce::jmax(0, getWidth() - 1),
+        juce::roundToInt(markerX - markerPadding));
+    const int markerWidth = juce::jlimit(1, juce::jmax(1, getWidth() - markerLeft),
+        juce::roundToInt(markerAdvance + markerPadding * 2.0f));
+    graphics.drawText("::", markerLeft, 0, markerWidth, getHeight(),
+                      getJustificationType(), false);
 }
 
 void VortexAudioProcessorEditor::ParameterDragLabel::mouseDrag(
@@ -3020,6 +3165,11 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
         button.getProperties().getWithDefault("rangeLinkIcon", false));
     const bool randomIcon = static_cast<bool>(
         button.getProperties().getWithDefault("randomIcon", false));
+    const bool midiIcon = static_cast<bool>(
+        button.getProperties().getWithDefault("midiLearnIcon", false));
+    // Match Transform's dark-gold active style for toolbar buttons.
+    const bool yellowActive = static_cast<bool>(
+        button.getProperties().getWithDefault("yellowActive", false));
     const bool mixLockIcon = static_cast<bool>(
         button.getProperties().getWithDefault("mixLockIcon", false));
     const bool sequencerLabelStyle = static_cast<bool>(
@@ -3041,18 +3191,22 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
 
     if (snowflakeIcon || listIcon || presetArrowDirection != 0
         || saveIcon || saveAsIcon || folderIcon || rangeLinkIcon
-        || randomIcon || mixLockIcon || standardTextButton)
+        || randomIcon || midiIcon || mixLockIcon || standardTextButton)
     {
         const auto buttonBounds = bounds.reduced(0.5f);
         if (! mixLockIcon)
         {
-            g.setColour(active && enabled ? activeColour.darker(0.32f)
-                                         : juce::Colour(0xff242a30));
+            g.setColour(active && enabled
+                ? (yellowActive ? juce::Colour(0xff47432c)
+                                : activeColour.darker(0.32f))
+                : juce::Colour(0xff242a30));
             g.fillRoundedRectangle(buttonBounds, 3.0f);
-            g.setColour(active && enabled ? activeColour.brighter(0.12f)
-                                         : (shouldDrawButtonAsHighlighted
-                                                ? knobLabelColour
-                                                : juce::Colour(0xff59616a)));
+            g.setColour(active && enabled
+                ? (yellowActive ? knobIndicatorColour
+                                : activeColour.brighter(0.12f))
+                : (shouldDrawButtonAsHighlighted
+                        ? knobLabelColour
+                        : juce::Colour(0xff59616a)));
             g.drawRoundedRectangle(buttonBounds, 3.0f, 1.0f);
         }
 
@@ -3062,9 +3216,13 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
             : presetArrowDirection != 0
             ? knobIndicatorColour.withAlpha(enabled ? 0.9f : 0.2f)
             : (enabled
-                   ? (active ? juce::Colours::white : knobValueColour)
+                   ? (active ? (yellowActive ? knobIndicatorColour.brighter(0.12f)
+                                             : juce::Colours::white)
+                             : knobValueColour)
                    : knobLabelColour.darker(0.45f));
-        g.setColour(iconColour);
+        // Match Transform's toolbar off-state lettering and symbols.
+        g.setColour(! active && (randomIcon || midiIcon || standardTextButton)
+                        ? knobLabelColour : iconColour);
         if (mixLockIcon)
         {
             const auto centre = bounds.getCentre();
@@ -3077,6 +3235,10 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
             g.setColour(juce::Colour(0xff242a30));
             g.fillEllipse(centre.x - 1.0f, centre.y + 1.0f,
                           2.0f, 2.0f);
+        }
+        else if (midiIcon)
+        {
+            vortex::artwork::drawMidiLearnIcon(g, bounds, knobLabelColour);
         }
         else if (randomIcon)
         {
@@ -3338,10 +3500,176 @@ VortexAudioProcessorEditor::LookAndFeel::getOptionsForComboBoxPopupMenu(
         .withStandardItemHeight(label.getHeight());
 }
 
+// Same outlined-target, bottom-centred CC badge and click-to-learn GUI
+// used in Transform v1.43.25. Does not intercept clicks off controls.
+class VortexAudioProcessorEditor::MidiLearnOverlay final : public juce::Component
+{
+public:
+    explicit MidiLearnOverlay(VortexAudioProcessorEditor& e) : editor(e) {}
+    void refresh()
+    {
+        std::vector<Target> next;
+        const auto add = [&](juce::Component& component, const juce::String& id,
+                             juce::Rectangle<int> local, bool circle)
+        {
+            if (id.isEmpty() || ! component.isShowing() || ! component.isEnabled()
+                || ! editor.processor.isMidiLearnTarget(id)) return;
+            auto bounds = getLocalArea(&component, local).toFloat();
+            if (bounds.isEmpty()) return;
+            for (auto& t : next)
+                if (t.id == id)
+                {
+                    t.bounds = t.bounds.getUnion(bounds);
+                    t.circle = false;
+                    return;
+                }
+            next.push_back({ id, bounds, circle,
+                editor.processor.getMidiLearnCC(id),
+                editor.processor.getArmedMidiLearn() == id });
+        };
+        const auto scan = [&](const auto& self, juce::Component& parent) -> void
+        {
+            for (int i = 0; i < parent.getNumChildComponents(); ++i)
+            {
+                auto* child = parent.getChildComponent(i);
+                if (child == this || ! child->isShowing()) continue;
+                const auto id = child->getProperties().getWithDefault(
+                    "midiLearnId", juce::var()).toString();
+                if (id.isNotEmpty())
+                {
+                    if (auto* slider = dynamic_cast<juce::Slider*>(child))
+                    {
+                        const auto style = slider->getSliderStyle();
+                        const bool rotary = style == juce::Slider::Rotary
+                            || style == juce::Slider::RotaryHorizontalDrag
+                            || style == juce::Slider::RotaryVerticalDrag
+                            || style == juce::Slider::RotaryHorizontalVerticalDrag;
+                        auto bounds = slider->getLookAndFeel()
+                            .getSliderLayout(*slider).sliderBounds;
+                        if (rotary)
+                        {
+                            const auto size = juce::jmin(bounds.getWidth(),
+                                                         bounds.getHeight());
+                            const int diameter = juce::jmin(size,
+                                juce::roundToInt(size * 0.8f + 7.0f));
+                            bounds = juce::Rectangle<int>(diameter, diameter)
+                                .withCentre(bounds.getCentre());
+                        }
+                        add(*child, id, bounds, rotary);
+                    }
+                    else add(*child, id, child->getLocalBounds(), false);
+                    continue;
+                }
+                self(self, *child);
+            }
+        };
+        scan(scan, editor.content);
+        if (editor.sequencerOpen && editor.sequencerPanel != nullptr)
+            editor.sequencerPanel->visitMidiDepths(add);
+        if (next != targets)
+        {
+            targets = std::move(next);
+            repaint();
+        }
+    }
+    bool hitTest(int x, int y) override
+    {
+        return find({ static_cast<float>(x), static_cast<float>(y) }) != nullptr;
+    }
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        const auto* target = find(event.position);
+        if (target == nullptr) return;
+        const auto id = target->id;
+        if (event.mods.isRightButtonDown())
+        {
+            editor.processor.clearMidiLearn(id);
+            editor.information.setText("MIDI LEARN | Assignment cleared.",
+                                       juce::dontSendNotification);
+        }
+        else if (event.mods.isLeftButtonDown())
+        {
+            editor.processor.armMidiLearn(id);
+            const auto* parameter = editor.processor.parameters.getParameter(id);
+            const auto title = parameter != nullptr ? parameter->getName(64)
+                : id == "sequencerWaveformAction" ? juce::String("WAVEFORM")
+                : id == "sequencerUserWaveformAction" ? juce::String("USER") : id;
+            editor.information.setText("MIDI LEARN | Move a MIDI controller for "
+                + title + ".", juce::dontSendNotification);
+        }
+        refresh();
+    }
+    void paint(juce::Graphics& g) override
+    {
+        for (const auto& target : targets)
+        {
+            const auto colour = target.armed ? juce::Colour(0xffffd46a)
+                                             : juce::Colour(0xff69bfff);
+            g.setColour(colour.withAlpha(target.cc >= 0 || target.armed ? 1.0f : 0.7f));
+            if (target.circle) g.drawEllipse(target.bounds, 1.5f);
+            else g.drawRoundedRectangle(target.bounds, 2.0f, 1.3f);
+            if (target.cc >= 0)
+            {
+                const auto badge = juce::Rectangle<float>(22.0f, 12.0f).withCentre(
+                    { target.bounds.getCentreX(), target.bounds.getBottom() - 3.0f });
+                g.setColour(juce::Colour(0xff316b9f));
+                g.fillRoundedRectangle(badge, 3.0f);
+                g.setColour(juce::Colour(0xffa8d8ff));
+                g.drawRoundedRectangle(badge, 3.0f, 0.8f);
+                g.setColour(juce::Colours::white);
+                g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
+                g.drawText(juce::String(target.cc), badge.toNearestInt(),
+                           juce::Justification::centred, false);
+            }
+        }
+    }
+private:
+    struct Target
+    {
+        juce::String id;
+        juce::Rectangle<float> bounds;
+        bool circle;
+        int cc;
+        bool armed;
+        bool operator==(const Target& t) const
+        { return id == t.id && bounds == t.bounds && circle == t.circle
+            && cc == t.cc && armed == t.armed; }
+    };
+    const Target* find(juce::Point<float> p) const
+    {
+        for (auto it = targets.rbegin(); it != targets.rend(); ++it)
+            if (it->bounds.contains(p)
+                || (it->cc >= 0 && juce::Rectangle<float>(22.0f, 12.0f)
+                    .withCentre({ it->bounds.getCentreX(),
+                                  it->bounds.getBottom() - 3.0f }).contains(p)))
+                return &*it;
+        return nullptr;
+    }
+    VortexAudioProcessorEditor& editor;
+    std::vector<Target> targets;
+};
+
+void VortexAudioProcessorEditor::setMidiLearnOpen(bool open)
+{
+    if (midiLearnOverlay == nullptr) return;
+    midiLearnButton.setToggleState(open, juce::dontSendNotification);
+    midiLearnOverlay->setVisible(open);
+    if (open)
+    {
+        midiLearnOverlay->setBounds(content.getLocalBounds());
+        midiLearnOverlay->toFront(false);
+        midiLearnOverlay->refresh();
+        information.setText("MIDI LEARN | Click a highlighted control, then move "
+            "a MIDI CC controller. Right-click to clear.", juce::dontSendNotification);
+    }
+    else processor.cancelMidiLearn();
+}
+
 VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     : AudioProcessorEditor(&p), processor(p)
 {
     const auto storedSettings = loadInterfaceSettings();
+    defaultZoomPercent = storedSettings.scalePercent;
     vortexBackdrop = juce::ImageFileFormat::loadFrom(
         BinaryData::vortex_backdrop_png,
         static_cast<size_t>(BinaryData::vortex_backdrop_pngSize));
@@ -3365,21 +3693,13 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
         BinaryData::logo_svg, static_cast<size_t>(BinaryData::logo_svgSize));
 #endif
     setLookAndFeel(&lookAndFeel);
-    // Dedicated Dusk-style zoom palette; other popup menus remain unchanged.
-    zoomMenuLookAndFeel.setColour(juce::PopupMenu::backgroundColourId,
-        juce::Colour(0xff2c383e));
-    zoomMenuLookAndFeel.setColour(juce::PopupMenu::textColourId,
-        juce::Colour(0xfff0f1ef));
-    zoomMenuLookAndFeel.setColour(juce::PopupMenu::highlightedBackgroundColourId,
-        juce::Colour(0xff41535c));
-    zoomMenuLookAndFeel.setColour(juce::PopupMenu::highlightedTextColourId,
-        juce::Colours::white);
-    zoomMenuLookAndFeel.setPopupBorderColour(juce::Colour(0xff909aa0));
+    // Zoom uses the regular Dusk-style popup palette at a smaller font.
+    zoomMenuLookAndFeel.setPopupBorderColour(panelAccent(1));
     addAndMakeVisible(content);
     content.addMouseListener(this, true);
     content.setInterceptsMouseClicks(false, true);
 
-    versionLabel.setText("v1.24.19", juce::dontSendNotification);
+    versionLabel.setText("v1.25.3", juce::dontSendNotification);
     versionLabel.setJustificationType(juce::Justification::centred);
     versionLabel.setColour(juce::Label::textColourId, knobIndicatorColour);
     versionLabel.setFont(juce::Font(juce::FontOptions(8.5f,
@@ -3634,8 +3954,9 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     presetBrowserButton.setName("Preset Browser");
     presetBrowserButton.setTooltip("Open or close the preset browser");
     presetBrowserButton.getProperties().set("listIcon", true);
+    presetBrowserButton.getProperties().set("yellowActive", true);
     presetBrowserButton.getProperties().set(
-        "activeColour", presetAccentColour.toString());
+        "activeColour", knobIndicatorColour.toString());
     presetBrowserButton.setClickingTogglesState(true);
     presetBrowserButton.onClick = [this]
     {
@@ -3743,6 +4064,17 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     };
 
     randomButton.setClickingTogglesState(false);
+    midiLearnButton.setName("MIDI LEARN");
+    midiLearnButton.setTooltip("Click a highlighted control, then move a MIDI "
+        "CC controller; right-click to clear its assignment.");
+    midiLearnButton.setClickingTogglesState(true);
+    midiLearnButton.getProperties().set("midiLearnIcon", true);
+    midiLearnButton.getProperties().set("yellowActive", true);
+    midiLearnButton.getProperties().set("activeColour", knobIndicatorColour.toString());
+    midiLearnButton.onClick = [this]
+    { setMidiLearnOpen(midiLearnButton.getToggleState()); };
+    content.addAndMakeVisible(midiLearnButton);
+
     randomButton.setName("Randomise");
     randomButton.getProperties().set("randomIcon", true);
     randomButton.getProperties().set(
@@ -3753,7 +4085,7 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     content.addAndMakeVisible(randomButton);
 
     information.setText(
-        "VORTEX 0.1.21 | Chorus  |  Doubler  |  Phaser  |  Flanger\nExpanded Flanger modulation and tone response.",
+        "VORTEX v1.25.1 | Chorus  |  Doubler  |  Phaser  |  Flanger\nMIDI Learn, sequencer colour lock and compact GUI zoom.",
         juce::dontSendNotification);
     information.setColour(juce::Label::textColourId,
                           juce::Colours::lightgrey);
@@ -3787,8 +4119,9 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     sequencerButton.setToggleState(sequencerOpen,
                                    juce::dontSendNotification);
     sequencerButton.getProperties().set("standardTextButton", true);
+    sequencerButton.getProperties().set("yellowActive", true);
     sequencerButton.getProperties().set(
-        "activeColour", controlAccentColour.toString());
+        "activeColour", knobIndicatorColour.toString());
     sequencerButton.setTooltip("Show or hide the sequencer");
     sequencerButton.onClick = [this]
     {
@@ -3796,6 +4129,9 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     };
     content.addAndMakeVisible(sequencerButton);
 
+    midiLearnOverlay = std::make_unique<MidiLearnOverlay>(*this);
+    content.addChildComponent(*midiLearnOverlay);
+    midiLearnOverlay->setVisible(false);
     updateSequencerTargetHighlights();
     updateEffectBypassAppearance();
     updatePresetNavigationDisplay();
@@ -3807,9 +4143,14 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
         editorConstrainer->setFixedAspectRatio(
             static_cast<double>(designWidth)
                 / static_cast<double>(activeDesignHeight()));
-    const float scale = static_cast<float>(storedSettings.scalePercent) * 0.01f;
+    int loadedZoom = processor.getInstanceZoom();
+    if (loadedZoom < 75 || loadedZoom > 300)
+        loadedZoom = defaultZoomPercent;
+    const float scale = static_cast<float>(loadedZoom) * 0.01f;
     setSize(juce::roundToInt(static_cast<float>(designWidth) * scale),
             juce::roundToInt(static_cast<float>(activeDesignHeight()) * scale));
+    processor.setInstanceZoom(loadedZoom);
+    lastInstanceZoomSeen = loadedZoom;
     observedEditorWidth = getWidth();
     observedThemeValue = themeDial->slider.getValue();
     saveInterfaceSettings();
@@ -3829,6 +4170,9 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
 VortexAudioProcessorEditor::~VortexAudioProcessorEditor()
 {
     guiVBlank.reset();
+    if (zoomMenuOpen) juce::PopupMenu::dismissAllActiveMenus();
+    processor.cancelMidiLearn();
+    midiLearnOverlay.reset();
     saveInterfaceSettings();
     if (presetFolderNameWindow != nullptr)
     {
@@ -3948,8 +4292,19 @@ VortexAudioProcessorEditor::Dial* VortexAudioProcessorEditor::addDial(
     content.addAndMakeVisible(dial->slider);
     content.addAndMakeVisible(dial->label);
     if (attachToParameter)
+    {
+        dial->slider.getProperties().set("midiLearnId", juce::String(id));
         dial->attachment = std::make_unique<SliderAttachment>(
             processor.parameters, id, dial->slider);
+        if (auto* parameter = processor.parameters.getParameter(id))
+            dial->slider.onInitReset = [parameter]
+            {
+                const float initial = parameter->getDefaultValue();
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost(initial);
+                parameter->endChangeGesture();
+            };
+    }
     if (attachToParameter)
         pointer->slider.onSavedStateReset = [this, pointer]
         {
@@ -4039,6 +4394,8 @@ void VortexAudioProcessorEditor::updatePresetBrowserVisibility()
     for (auto& guide : sweepGuideHotspots)
         guide.setVisible(! presetBrowserOpen);
     information.setVisible(! presetBrowserOpen);
+    if (presetBrowserOpen) setMidiLearnOpen(false);
+    midiLearnButton.setVisible(! presetBrowserOpen);
     randomButton.setVisible(! presetBrowserOpen);
     mixLockButton.setVisible(! presetBrowserOpen);
     presetFolderLabel.setVisible(presetBrowserOpen);
@@ -4056,9 +4413,8 @@ void VortexAudioProcessorEditor::updateZoomTooltip()
 {
     const int percentage = juce::jlimit(75, 300, juce::roundToInt(
         100.0f * static_cast<float>(getWidth()) / designWidth));
-    const juce::String tooltip = "Zoom " + juce::String(percentage) + "%  |  "
-        + juce::String(getWidth()) + " x " + juce::String(getHeight())
-        + " px. Click the logo to select a zoom level; drag the window edge for custom sizes.";
+    const juce::String tooltip = "GUI ZOOM | " + juce::String(percentage)
+        + "%. Click to choose a zoom level.";
     logoHotspot.setTooltip(tooltip);
     versionLabel.setTooltip(tooltip);
 }
@@ -4072,16 +4428,39 @@ void VortexAudioProcessorEditor::applyZoom(int percentage)
     information.setText("GUI ZOOM: " + juce::String(percentage) + "%\n"
         + juce::String(getWidth()) + " x " + juce::String(getHeight()) + " px",
         juce::dontSendNotification);
-    saveInterfaceSettings();
+    processor.setInstanceZoom(percentage);
+    lastInstanceZoomSeen = percentage;
+}
+
+void VortexAudioProcessorEditor::setZoomAsDefault()
+{
+    defaultZoomPercent = juce::jlimit(75, 300, juce::roundToInt(
+        100.0f * static_cast<float>(getWidth()) / designWidth));
+    saveInterfaceSettings(true);
+    information.setText("GUI ZOOM | " + juce::String(defaultZoomPercent)
+        + "% is now the default for new instances.", juce::dontSendNotification);
 }
 
 void VortexAudioProcessorEditor::showZoomMenu()
 {
-    // Match the Dusk GUI: dark JUCE menu, titled section and 25% increments.
+    // Clicking the logo again dismisses the existing popup; clicking away
+    // retains JUCE's normal focus-loss dismissal.
+    if (zoomMenuOpen)
+    {
+        // Keep the flag until the async popup completion callback fires.
+        juce::PopupMenu::dismissAllActiveMenus();
+        return;
+    }
+    // The popup may lose focus before the logo's click arrives. Do not
+    // interpret that same click as a request to reopen the dismissed menu.
+    if (juce::Time::getMillisecondCounter() - lastZoomMenuCloseMs < 180u)
+        return;
     static constexpr std::array<int, 10> zoomLevels
         { 75, 100, 125, 150, 175, 200, 225, 250, 275, 300 };
     const int activePercent = juce::jlimit(75, 300, juce::roundToInt(
         100.0f * static_cast<float>(getWidth()) / designWidth));
+    zoomMenuLookAndFeel.setPopupBorderColour(panelAccent(1));
+    lookAndFeel.setPopupBorderColour(panelAccent(1));
     juce::PopupMenu menu;
     menu.setLookAndFeel(&zoomMenuLookAndFeel);
     menu.addSectionHeader("GUI Zoom");
@@ -4091,18 +4470,28 @@ void VortexAudioProcessorEditor::showZoomMenu()
         menu.addItem(index + 1, juce::String(percentage) + "%",
             true, activePercent == percentage);
     }
-    const auto logoBounds = logoHotspot.getScreenBounds();
+    menu.addSeparator();
+    menu.addItem(100, "Set as Default");
+    zoomMenuOpen = true;
     juce::Component::SafePointer<VortexAudioProcessorEditor> safeThis(this);
     menu.showMenuAsync(
         juce::PopupMenu::Options()
-            .withTargetScreenArea({ logoBounds.getX() + 3,
-                logoBounds.getBottom() + 4, 1, 1 })
-            .withMinimumWidth(150)
-            .withMaximumNumColumns(1),
+            .withTargetComponent(&logoHotspot)
+            .withTargetScreenArea(logoHotspot.getScreenBounds())
+            .withPreferredPopupDirection(
+                juce::PopupMenu::Options::PopupDirection::downwards)
+            .withMinimumWidth(75)
+            .withMaximumNumColumns(1)
+            .withStandardItemHeight(19),
         [safeThis](int selected)
         {
-            if (safeThis != nullptr && selected >= 1
-                && selected <= static_cast<int>(zoomLevels.size()))
+            if (safeThis == nullptr)
+                return;
+            safeThis->zoomMenuOpen = false;
+            safeThis->lastZoomMenuCloseMs = juce::Time::getMillisecondCounter();
+            if (selected == 100)
+                safeThis->setZoomAsDefault();
+            else if (selected >= 1 && selected <= static_cast<int>(zoomLevels.size()))
                 safeThis->applyZoom(zoomLevels[static_cast<size_t>(selected - 1)]);
         });
 }
@@ -5245,8 +5634,22 @@ void VortexAudioProcessorEditor::paint(juce::Graphics& g)
 
     const juce::Rectangle<float> typeStrip(
         18.0f, 53.0f, static_cast<float>(designWidth - 36), 7.0f);
-    g.setColour(typeColour);
-    g.fillRoundedRectangle(typeStrip, 3.5f);
+    // Fully opaque only at THEME's midpoint. Both ends of the strip taper
+    // smoothly without changing the surrounding background colour.
+    const float themeOpacity = juce::jlimit(0.0f, 1.0f,
+        1.0f - std::abs(themePercentValue - 50.0f) / 50.0f);
+    if (themeOpacity > 0.001f)
+    {
+        juce::ColourGradient stripGradient(
+            typeColour.withAlpha(0.0f), typeStrip.getX(), typeStrip.getCentreY(),
+            typeColour.withAlpha(0.0f), typeStrip.getRight(), typeStrip.getCentreY(),
+            false);
+        stripGradient.addColour(0.50, typeColour.withAlpha(themeOpacity));
+        stripGradient.addColour(0.13, typeColour.withAlpha(0.65f * themeOpacity));
+        stripGradient.addColour(0.87, typeColour.withAlpha(0.65f * themeOpacity));
+        g.setGradientFill(stripGradient);
+        g.fillRoundedRectangle(typeStrip, 3.5f);
+    }
 
     if (logoDrawable != nullptr)
         logoDrawable->drawWithin(
@@ -5379,7 +5782,13 @@ void VortexAudioProcessorEditor::resized()
     presetOpenFolderButton.setBounds(870, 175, 26, 26);
 
     information.setBounds(25, 236, 670, 28);
+    midiLearnButton.setBounds(800, 236, 26, 26);
     randomButton.setBounds(836, 236, 26, 26);
+    if (midiLearnOverlay != nullptr)
+    {
+        midiLearnOverlay->setBounds(content.getLocalBounds());
+        if (midiLearnOverlay->isVisible()) midiLearnOverlay->refresh();
+    }
     sequencerButton.setBounds(presetBrowserOpen ? 865 : 872,
                               presetBrowserOpen ? 220 : 236,
                               36, 26);
@@ -5406,6 +5815,8 @@ void VortexAudioProcessorEditor::resized()
 
 void VortexAudioProcessorEditor::updateGuiTick()
 {
+    if (midiLearnOverlay != nullptr && midiLearnOverlay->isVisible())
+        midiLearnOverlay->refresh();
     const bool leftKeyDown = isShowing()
         && juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::leftKey);
     const bool rightKeyDown = isShowing()
@@ -5456,6 +5867,13 @@ void VortexAudioProcessorEditor::updateGuiTick()
             updatePresetNavigationDisplay();
     }
 
+    const int requestedZoom = processor.getInstanceZoom();
+    if (requestedZoom >= 75 && requestedZoom <= 300
+        && requestedZoom != lastInstanceZoomSeen)
+    {
+        applyZoom(requestedZoom);
+        observedEditorWidth = getWidth();
+    }
     const int currentWidth = getWidth();
     const double currentTheme = themeDial != nullptr
         ? themeDial->slider.getValue() : 100.0;
@@ -5463,6 +5881,9 @@ void VortexAudioProcessorEditor::updateGuiTick()
         || std::abs(currentTheme - observedThemeValue) > 0.0001)
     {
         observedEditorWidth = currentWidth;
+        processor.setInstanceZoom(juce::jlimit(75, 300, juce::roundToInt(
+            100.0f * static_cast<float>(currentWidth) / designWidth)));
+        lastInstanceZoomSeen = processor.getInstanceZoom();
         observedThemeValue = currentTheme;
         stableSettingsTicks = 0;
         settingsDirty = true;
@@ -5475,14 +5896,15 @@ void VortexAudioProcessorEditor::updateGuiTick()
     }
 }
 
-void VortexAudioProcessorEditor::saveInterfaceSettings() const
+void VortexAudioProcessorEditor::saveInterfaceSettings(bool setGlobalZoom) const
 {
     const auto directory = VortexAudioProcessor::getSettingsDirectory();
     if (! directory.isDirectory() && directory.createDirectory().failed())
         return;
-    const int scalePercent = juce::jlimit(
-        75, 300, juce::roundToInt(100.0f * static_cast<float>(getWidth())
-                                  / static_cast<float>(designWidth)));
+    // Preserve the current on-disk global default during ordinary resizing,
+    // theme edits and shutdown. Only the explicit popup action can change it.
+    const int scalePercent = setGlobalZoom ? defaultZoomPercent
+                                           : loadInterfaceSettings().scalePercent;
     const double themePercent = themeDial != nullptr
         ? juce::jlimit(0.0, 100.0, themeDial->slider.getValue()) : 100.0;
     juce::String text;

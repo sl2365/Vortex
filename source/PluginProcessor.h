@@ -7,11 +7,16 @@
 #include <optional>
 #include <vector>
 
-class VortexAudioProcessor final : public juce::AudioProcessor
+class VortexAudioProcessor final : public juce::AudioProcessor,
+                                   private juce::Timer
 {
 public:
     VortexAudioProcessor();
-    ~VortexAudioProcessor() override = default;
+    ~VortexAudioProcessor() override
+    {
+        midiCaptureEnabled.store(false, std::memory_order_release);
+        stopTimer();
+    }
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
@@ -37,6 +42,61 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
+
+    // GUI zoom belongs to the DAW instance, never to effect presets.
+    void setInstanceZoom(int percent) noexcept
+    {
+        instanceZoomPercent.store(juce::jlimit(75, 300, percent),
+                                  std::memory_order_relaxed);
+    }
+    int getInstanceZoom() const noexcept
+    {
+        return instanceZoomPercent.load(std::memory_order_relaxed);
+    }
+
+    // Global HSL default is independent of presets; lock is DAW-instance state.
+    std::array<float, 3> getColourDefaults() const noexcept
+    {
+        return { defaultHue.load(std::memory_order_relaxed),
+                 defaultSaturation.load(std::memory_order_relaxed),
+                 defaultLuminance.load(std::memory_order_relaxed) };
+    }
+    bool isColourLocked() const noexcept
+    {
+        return hasColourDefault.load(std::memory_order_relaxed)
+            && colourLocked.load(std::memory_order_relaxed);
+    }
+    bool hasSavedColourDefault() const noexcept
+    {
+        return hasColourDefault.load(std::memory_order_relaxed);
+    }
+    void setColourLocked(bool locked) noexcept
+    {
+        colourLocked.store(locked, std::memory_order_relaxed);
+    }
+    void storeColourDefaults(float hue, float saturation, float luminance);
+
+    // Same persistent CC-learn contract as Transform v1.43.25.
+    // The audio callback captures only 3-byte CC messages into atomics.
+    // Learning, parameter notifications and sequence disk I/O are on the
+    // message thread, independent of whether the editor is open.
+    bool isMidiLearnTarget(const juce::String& id) const;
+    void armMidiLearn(const juce::String& id);
+    void cancelMidiLearn();
+    void clearMidiLearn(const juce::String& id);
+    int getMidiLearnCC(const juce::String& id) const;
+    juce::String getArmedMidiLearn() const { return midiArmedId; }
+    int getMidiWaveformIndex() const noexcept
+    {
+        return selectedWaveformIndex.load(std::memory_order_relaxed);
+    }
+    int getMidiUserIndex() const noexcept
+    {
+        return selectedUserIndex.load(std::memory_order_relaxed);
+    }
+    void selectWaveform(int index);
+    bool selectUserSequence(int index);
+    void refreshUserSequences();
 
     juce::AudioProcessorValueTreeState parameters;
     static juce::AudioProcessorValueTreeState::ParameterLayout
@@ -173,6 +233,13 @@ private:
             sequencerTargetDepth {};
     } raw;
 
+    void timerCallback() override;
+    void captureMidiCC(const juce::MidiBuffer&) noexcept;
+    void updateMidiCapture();
+    void loadMidiMappings();
+    void saveMidiMappings() const;
+    void applyMidiLearnValue(const juce::String&, int value);
+    void setMidiParameterActual(juce::RangedAudioParameter*, float);
     void bindParameterPointers();
     void setSavedParameterState(const juce::ValueTree&);
     static float load(const std::atomic<float>*) noexcept;
@@ -266,5 +333,24 @@ private:
     mutable juce::CriticalSection savedParameterStateLock;
     juce::ValueTree savedParameterState;
     std::atomic<bool> pendingProcessingReset { false };
+    static constexpr int midiCCCount = 120; // Do not map channel-mode 120-127.
+    std::array<std::atomic<std::uint64_t>, midiCCCount> midiIncoming {};
+    std::array<std::uint64_t, midiCCCount> midiConsumed {};
+    std::array<juce::String, midiCCCount> midiMapping {};
+    std::atomic<std::uint64_t> midiLatest { 0 };
+    std::atomic<bool> midiCaptureEnabled { false };
+    std::uint64_t midiSerial = 0; // Audio callback only.
+    std::uint64_t midiArmAfter = 0, midiLastDrained = 0;
+    juce::String midiArmedId;
+    juce::Array<juce::File> userSequenceFiles;
+    juce::uint32 userSequenceRefreshTime = 0;
+    std::atomic<int> selectedWaveformIndex { -1 }, selectedUserIndex { -1 };
+    juce::String selectedUserSequencePath;
+
+    std::atomic<int> instanceZoomPercent { -1 };
+    std::atomic<bool> colourLocked { false };
+    std::atomic<bool> hasColourDefault { false };
+    std::atomic<float> defaultHue { 0.5f }, defaultSaturation { 0.5f },
+                       defaultLuminance { 0.5f };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VortexAudioProcessor)
 };
