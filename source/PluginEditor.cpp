@@ -732,41 +732,13 @@ public:
 
         void nudge(int direction)
         {
-            std::array<float, vortex::sequencer::stepCount> values {};
-            for (int step = 0; step < vortex::sequencer::stepCount; ++step)
-            {
-                const auto index = static_cast<size_t>(step);
-                values[index] = steps[index]->convertFrom0to1(
-                    steps[index]->getValue());
-            }
-            for (int step = 0; step < vortex::sequencer::stepCount; ++step)
-            {
-                const int source = (step - direction
-                    + vortex::sequencer::stepCount)
-                    % vortex::sequencer::stepCount;
-                setParameterActualValue(steps[static_cast<size_t>(step)],
-                                        values[static_cast<size_t>(source)]);
-            }
+            processor.nudgeSequencerPattern(false, direction);
             repaint();
         }
 
         void nudgeGates(int direction)
         {
-            std::array<float, vortex::sequencer::stepCount> values {};
-            for (int step = 0; step < vortex::sequencer::stepCount; ++step)
-            {
-                const auto index = static_cast<size_t>(step);
-                values[index] = gateSteps[index]->convertFrom0to1(
-                    gateSteps[index]->getValue());
-            }
-            for (int step = 0; step < vortex::sequencer::stepCount; ++step)
-            {
-                const int source = (step - direction
-                    + vortex::sequencer::stepCount)
-                    % vortex::sequencer::stepCount;
-                setParameterActualValue(gateSteps[static_cast<size_t>(step)],
-                                        values[static_cast<size_t>(source)]);
-            }
+            processor.nudgeSequencerPattern(true, direction);
             repaint();
         }
 
@@ -1040,8 +1012,10 @@ public:
     {
     public:
         TargetList(VortexAudioProcessor& audioProcessor,
-                   std::function<void(const juce::String&)> helpCallback)
-            : processor(audioProcessor), showHelp(std::move(helpCallback))
+                   std::function<void(const juce::String&)> helpCallback,
+                   std::function<juce::Colour()> themeAccentProvider)
+            : processor(audioProcessor), showHelp(std::move(helpCallback)),
+              getThemeAccent(std::move(themeAccentProvider))
         {
             for (int slot = 0; slot < vortex::sequencer::targetSlotCount;
                  ++slot)
@@ -1145,7 +1119,7 @@ public:
             graphics.drawText("!!!", randomButtonBounds(),
                               juce::Justification::centred, false);
             const auto slots = assignedSlots();
-            const auto depthColour = controlAccentColour;
+            const auto depthColour = getThemeAccent();
             if (slots.empty())
             {
                 graphics.setColour(knobLabelColour.darker(0.25f));
@@ -1273,6 +1247,7 @@ public:
                 }
                 return;
             }
+            if (!event.mods.isLeftButtonDown()) return;
             if (randomButtonBounds().contains(event.getPosition()))
             {
                 randomiseTargets();
@@ -1312,7 +1287,7 @@ public:
             }
             else if (event.x >= getWidth() - 24)
                 setParameterActualValue(choices[static_cast<size_t>(slot)], 0.0f);
-            else
+            else if (targetLabelBounds(visibleRow, slot).contains(event.getPosition()))
                 setParameterActualValue(enabled[static_cast<size_t>(slot)],
                                         enabledForSlot(slot) ? 0.0f : 1.0f);
             repaint();
@@ -1416,6 +1391,12 @@ public:
                 setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
                 setDepthTooltip(depthForSlot(
                     slots[static_cast<size_t>(row)]));
+            }
+            else if (event.y >= 20 && juce::isPositiveAndBelow(row, static_cast<int>(slots.size()))
+                && targetLabelBounds(visibleRow, slots[static_cast<size_t>(row)]).contains(event.getPosition()))
+            {
+                setMouseCursor(juce::MouseCursor::PointingHandCursor);
+                setTooltip("Enable or disable this sequencer target");
             }
             else
             {
@@ -1549,6 +1530,16 @@ public:
             return juce::jmax(1, (getHeight() - 20) / rowHeight);
         }
 
+        juce::Rectangle<int> targetLabelBounds(int visibleRow, int slot) const
+        {
+            const juce::Font font(juce::FontOptions(10.5f,
+                enabledForSlot(slot) ? juce::Font::bold : juce::Font::plain));
+            const int labelWidth = juce::jlimit(0, juce::jmax(0, getWidth() - 61),
+                static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(
+                    font, vortex::sequencer::targetName(choiceForSlot(slot))))));
+            return { 8, 20 + visibleRow * rowHeight, 38 + labelWidth - 8, rowHeight - 2 };
+        }
+
         bool canScrollUp() const
         {
             return firstVisibleRow > 0;
@@ -1572,6 +1563,7 @@ public:
 
         VortexAudioProcessor& processor;
         std::function<void(const juce::String&)> showHelp;
+        std::function<juce::Colour()> getThemeAccent;
         std::array<juce::RangedAudioParameter*,
                    vortex::sequencer::targetSlotCount> choices {};
         std::array<juce::RangedAudioParameter*,
@@ -1591,14 +1583,15 @@ public:
                    std::function<juce::Colour()> surroundColourProvider,
                    std::function<float()> themePercentProvider,
                    juce::Image backgroundImage,
-                   std::function<void(const juce::String&)> helpCallback)
+                   std::function<void(const juce::String&)> helpCallback,
+                   std::function<juce::Colour()> themeAccentProvider)
         : processor(audioProcessor),
           surroundColour(std::move(surroundColourProvider)),
           themePercent(std::move(themePercentProvider)),
           vortexBackdrop(std::move(backgroundImage)),
           showHelp(std::move(helpCallback)),
           grid(audioProcessor, sharedLookAndFeel, patternMenuLookAndFeel),
-          targets(audioProcessor, showHelp)
+          targets(audioProcessor, showHelp, std::move(themeAccentProvider))
     {
         setLookAndFeel(&sharedLookAndFeel);
         addMouseListener(this, true);
@@ -1688,6 +1681,10 @@ public:
         gateModeButton.setColour(juce::ToggleButton::textColourId,
                                  knobLabelColour);
         gateModeButton.getProperties().set("sequencerLabelStyle", true);
+        nudgeLeft.getProperties().set("midiLearnId", "sequencerStepNudge");
+        nudgeRight.getProperties().set("midiLearnId", "sequencerStepNudge");
+        gateNudgeLeft.getProperties().set("midiLearnId", "sequencerGateNudge");
+        gateNudgeRight.getProperties().set("midiLearnId", "sequencerGateNudge");
         nudgeLeft.setName("Nudge pattern left");
         nudgeRight.setName("Nudge pattern right");
         gateNudgeLeft.setName("Nudge Gates left");
@@ -2681,11 +2678,11 @@ private:
     LookAndFeel patternMenuLookAndFeel { true };
     StepGrid grid;
     TargetList targets;
-    juce::ToggleButton hostSync;
-    juce::ToggleButton enabledButton;
-    juce::ToggleButton bipolarButton;
-    juce::ToggleButton animateButton;
-    juce::ToggleButton gateModeButton;
+    dca::compactRadio::LedLabelToggle hostSync;
+    dca::compactRadio::LedLabelToggle enabledButton;
+    dca::compactRadio::LedLabelToggle bipolarButton;
+    dca::compactRadio::LedLabelToggle animateButton;
+    dca::compactRadio::LedLabelToggle gateModeButton;
     juce::ToggleButton rangeLinkButton;
     SteppedComboBox waveformBox;
     SteppedComboBox userSequenceBox;
@@ -3591,11 +3588,18 @@ public:
         {
             editor.processor.armMidiLearn(id);
             const auto* parameter = editor.processor.parameters.getParameter(id);
-            const auto title = parameter != nullptr ? parameter->getName(64)
-                : id == "sequencerWaveformAction" ? juce::String("WAVEFORM")
-                : id == "sequencerUserWaveformAction" ? juce::String("USER") : id;
-            editor.information.setText("MIDI LEARN | Move a MIDI controller for "
-                + title + ".", juce::dontSendNotification);
+            if (id == "sequencerStepNudge" || id == "sequencerGateNudge")
+                editor.information.setText("MIDI LEARN | Turn an absolute MIDI CC knob for "
+                    + juce::String(id == "sequencerStepNudge" ? "STEPS" : "GATE") + " nudge.",
+                    juce::dontSendNotification);
+            else
+            {
+                const auto title = parameter != nullptr ? parameter->getName(64)
+                    : id == "sequencerWaveformAction" ? juce::String("WAVEFORM")
+                    : id == "sequencerUserWaveformAction" ? juce::String("USER") : id;
+                editor.information.setText("MIDI LEARN | Move a MIDI controller for "
+                    + title + ".", juce::dontSendNotification);
+            }
         }
         refresh();
     }
@@ -3699,7 +3703,7 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     content.addMouseListener(this, true);
     content.setInterceptsMouseClicks(false, true);
 
-    versionLabel.setText("v1.25.3", juce::dontSendNotification);
+    versionLabel.setText("v1.26.0", juce::dontSendNotification);
     versionLabel.setJustificationType(juce::Justification::centred);
     versionLabel.setColour(juce::Label::textColourId, knobIndicatorColour);
     versionLabel.setFont(juce::Font(juce::FontOptions(8.5f,
@@ -4103,7 +4107,7 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
         [this](const juce::String& helpText)
         {
             information.setText(helpText, juce::dontSendNotification);
-        });
+        }, [this] { return panelAccent(1); });
     content.addAndMakeVisible(*sequencerPanel);
     sequencerPanel->setAnimate(storedSettings.sequencerAnimate);
     sequencerPanel->onAnimateChanged = [this]
@@ -4169,8 +4173,22 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
 
 VortexAudioProcessorEditor::~VortexAudioProcessorEditor()
 {
+    closingEditor = true;
     guiVBlank.reset();
-    if (zoomMenuOpen) juce::PopupMenu::dismissAllActiveMenus();
+    juce::PopupMenu::dismissAllActiveMenus();
+    presetFileChooser.reset();
+    if (presetOverwriteWindow != nullptr)
+    {
+        presetOverwriteWindow->exitModalState(0);
+        presetOverwriteWindow->setLookAndFeel(nullptr);
+        presetOverwriteWindow.reset();
+    }
+    if (presetDeleteWindow != nullptr)
+    {
+        presetDeleteWindow->exitModalState(0);
+        presetDeleteWindow->setLookAndFeel(nullptr);
+        presetDeleteWindow.reset();
+    }
     processor.cancelMidiLearn();
     midiLearnOverlay.reset();
     saveInterfaceSettings();
@@ -4850,14 +4868,16 @@ void VortexAudioProcessorEditor::showPresetContextMenu(
     juce::PopupMenu menu;
     menu.setLookAndFeel(&lookAndFeel);
     if (file.existsAsFile())
-    {
-        menu.addItem(1, "Copy preset");
-        menu.addSeparator();
-    }
-    menu.addItem(2, "Paste preset here",
+        menu.addItem(1, "Copy");
+    menu.addItem(2, "Paste",
                  copiedPresetFile.existsAsFile()
                     && ! favouritesViewSelected
                     && selectedPresetFolder.isDirectory());
+    if (file.existsAsFile() && file.hasFileExtension(presetFileExtension))
+    {
+        menu.addSeparator();
+        menu.addItem(3, "Delete");
+    }
     lookAndFeel.setPopupBorderColour(panelAccent(1));
     const auto safeThis = juce::Component::SafePointer<
         VortexAudioProcessorEditor>(this);
@@ -4874,8 +4894,82 @@ void VortexAudioProcessorEditor::showPresetContextMenu(
                     editor->copyPreset(file);
                 else if (result == 2)
                     editor->pastePresetIntoFolder(destinationFolder);
+                else if (result == 3)
+                    editor->confirmDeletePreset(file);
             }
         });
+}
+
+void VortexAudioProcessorEditor::confirmDeletePreset(const juce::File& file)
+{
+    const auto root = VortexAudioProcessor::getPresetsDirectory();
+    if (closingEditor || presetDeleteWindow != nullptr
+        || presetOverwriteWindow != nullptr
+        || ! file.existsAsFile() || ! file.hasFileExtension(presetFileExtension)
+        || ! file.isAChildOf(root))
+        return;
+
+    presetDeleteWindow = std::make_unique<juce::AlertWindow>(
+        "Delete Preset?",
+        "Are you sure you want to delete the preset '" + file.getFileNameWithoutExtension()
+            + "'?\n\nThe preset will be moved to the system Recycle Bin or Trash.",
+        juce::AlertWindow::WarningIcon, this);
+    presetDeleteWindow->setLookAndFeel(&lookAndFeel);
+    presetDeleteWindow->addButton("Cancel", 0,
+        juce::KeyPress(juce::KeyPress::escapeKey, 0, 0));
+    presetDeleteWindow->addButton("Delete", 1);
+
+    const auto safeThis = juce::Component::SafePointer<
+        VortexAudioProcessorEditor>(this);
+    presetDeleteWindow->enterModalState(
+        true,
+        juce::ModalCallbackFunction::create(
+            [safeThis, file](int result)
+            {
+                auto* editor = safeThis.getComponent();
+                if (editor == nullptr || editor->closingEditor
+                    || editor->presetDeleteWindow == nullptr)
+                    return;
+
+                editor->presetDeleteWindow->setLookAndFeel(nullptr);
+                editor->presetDeleteWindow.reset();
+                if (result != 1)
+                    return;
+
+                const auto rootDirectory = VortexAudioProcessor::getPresetsDirectory();
+                if (! file.existsAsFile() || ! file.hasFileExtension(presetFileExtension)
+                    || ! file.isAChildOf(rootDirectory) || ! file.moveToTrash())
+                {
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::WarningIcon,
+                        "Preset Deletion Failed",
+                        "The preset could not be moved to the system Recycle Bin or Trash.",
+                        "OK", editor);
+                    return;
+                }
+
+                const auto relativePath = file.getRelativePathFrom(rootDirectory)
+                    .replaceCharacter('\\', '/');
+                const int favouriteIndex = editor->favouritePresetPaths.indexOf(relativePath, true);
+                if (favouriteIndex >= 0)
+                {
+                    editor->favouritePresetPaths.remove(favouriteIndex);
+                    editor->saveFavouritePresets();
+                }
+                if (editor->copiedPresetFile == file)
+                    editor->copiedPresetFile = juce::File();
+                if (editor->processor.getCurrentPresetFile() == file)
+                    editor->processor.parameters.state.removeProperty("currentPresetPath", nullptr);
+                if (editor->currentPresetFile == file)
+                    editor->currentPresetFile = juce::File();
+
+                editor->refreshPresetList();
+                editor->information.setText(
+                    "PRESET DELETED: " + file.getFileNameWithoutExtension()
+                        + "\nThe preset has been moved to the system Recycle Bin or Trash.",
+                    juce::dontSendNotification);
+            }),
+        false);
 }
 
 void VortexAudioProcessorEditor::showCreatePresetFolderDialog(
@@ -5406,7 +5500,62 @@ void VortexAudioProcessorEditor::saveCurrentPreset()
         return;
     }
 
-    const auto result = processor.savePresetToFile(currentPresetFile);
+    requestPresetSave(currentPresetFile, false);
+}
+
+void VortexAudioProcessorEditor::requestPresetSave(const juce::File& file, bool saveAs)
+{
+    if (closingEditor || presetOverwriteWindow != nullptr
+        || presetDeleteWindow != nullptr)
+        return;
+
+    if (! file.existsAsFile())
+    {
+        writePresetFile(file, saveAs, false);
+        return;
+    }
+
+    presetOverwriteWindow = std::make_unique<juce::AlertWindow>(
+        "Overwrite Preset?",
+        "Are you sure you want to overwrite the preset '" + file.getFileNameWithoutExtension()
+            + "'?\n\nThe existing preset will be replaced with the current settings.",
+        juce::AlertWindow::WarningIcon, this);
+    presetOverwriteWindow->setLookAndFeel(&lookAndFeel);
+    presetOverwriteWindow->addButton("Cancel", 0,
+        juce::KeyPress(juce::KeyPress::escapeKey, 0, 0));
+    presetOverwriteWindow->addButton("Overwrite", 1);
+
+    const auto safeThis = juce::Component::SafePointer<
+        VortexAudioProcessorEditor>(this);
+    presetOverwriteWindow->enterModalState(
+        true,
+        juce::ModalCallbackFunction::create(
+            [safeThis, file, saveAs](int result)
+            {
+                auto* editor = safeThis.getComponent();
+                if (editor == nullptr || editor->closingEditor
+                    || editor->presetOverwriteWindow == nullptr)
+                    return;
+
+                editor->presetOverwriteWindow->setLookAndFeel(nullptr);
+                editor->presetOverwriteWindow.reset();
+                if (result == 1)
+                    editor->writePresetFile(file, saveAs, true);
+            }),
+        false);
+}
+
+void VortexAudioProcessorEditor::writePresetFile(const juce::File& file, bool saveAs,
+                                          bool overwriteConfirmed)
+{
+    // Recheck the destination before writing, in case a new file appeared.
+    if (! overwriteConfirmed && file.existsAsFile())
+    {
+        requestPresetSave(file, saveAs);
+        return;
+    }
+
+    const auto result = processor.savePresetToFile(file);
     if (result.failed())
     {
         information.setText("PRESET SAVE FAILED | " + result.getErrorMessage(),
@@ -5414,16 +5563,29 @@ void VortexAudioProcessorEditor::saveCurrentPreset()
         return;
     }
 
-    refreshPresetList();
+    if (saveAs)
+    {
+        currentPresetFile = file;
+        selectedPresetFolder = file.getParentDirectory();
+        rebuildPresetFolderTree();
+    }
+    else
+    {
+        refreshPresetList();
+    }
     updatePresetNavigationDisplay();
     information.setText(
-        "PRESET SAVED: " + currentPresetFile.getFileNameWithoutExtension()
-            + "\nThe current preset file has been overwritten with the latest settings.",
+        juce::String(saveAs ? "PRESET SAVED AS: " : "PRESET SAVED: ")
+            + file.getFileNameWithoutExtension()
+            + (overwriteConfirmed
+                ? "\nThe preset file has been overwritten with the latest settings."
+                : "\nThe preset has been saved."),
         juce::dontSendNotification);
 }
 
 void VortexAudioProcessorEditor::showPresetSaveAs()
 {
+    if (closingEditor || presetOverwriteWindow != nullptr || presetDeleteWindow != nullptr) return;
     const auto root = VortexAudioProcessor::getPresetsDirectory();
     root.createDirectory();
     auto destinationFolder = selectedPresetFolder;
@@ -5444,12 +5606,11 @@ void VortexAudioProcessorEditor::showPresetSaveAs()
         VortexAudioProcessorEditor>(this);
     presetFileChooser->launchAsync(
         juce::FileBrowserComponent::saveMode
-            | juce::FileBrowserComponent::canSelectFiles
-            | juce::FileBrowserComponent::warnAboutOverwriting,
+            | juce::FileBrowserComponent::canSelectFiles,
         [safeThis](const juce::FileChooser& chooser)
         {
             auto* editor = safeThis.getComponent();
-            if (editor == nullptr)
+            if (editor == nullptr || editor->closingEditor)
                 return;
 
             auto file = chooser.getResult();
@@ -5470,23 +5631,7 @@ void VortexAudioProcessorEditor::showPresetSaveAs()
                 return;
             }
 
-            const auto result = editor->processor.savePresetToFile(file);
-            if (result.failed())
-            {
-                editor->information.setText(
-                    "PRESET SAVE FAILED | " + result.getErrorMessage(),
-                    juce::dontSendNotification);
-                return;
-            }
-
-            editor->currentPresetFile = file;
-            editor->selectedPresetFolder = parentDirectory;
-            editor->rebuildPresetFolderTree();
-            editor->updatePresetNavigationDisplay();
-            editor->information.setText(
-                "PRESET SAVED AS: " + file.getFileNameWithoutExtension()
-                    + "\nThe Save button now overwrites this file; use Save As... to save another copy.",
-                juce::dontSendNotification);
+            editor->requestPresetSave(file, true);
         });
 }
 
@@ -5634,20 +5779,12 @@ void VortexAudioProcessorEditor::paint(juce::Graphics& g)
 
     const juce::Rectangle<float> typeStrip(
         18.0f, 53.0f, static_cast<float>(designWidth - 36), 7.0f);
-    // Fully opaque only at THEME's midpoint. Both ends of the strip taper
-    // smoothly without changing the surrounding background colour.
+    // The strip uses a uniform colour, fully opaque at THEME's midpoint.
     const float themeOpacity = juce::jlimit(0.0f, 1.0f,
         1.0f - std::abs(themePercentValue - 50.0f) / 50.0f);
     if (themeOpacity > 0.001f)
     {
-        juce::ColourGradient stripGradient(
-            typeColour.withAlpha(0.0f), typeStrip.getX(), typeStrip.getCentreY(),
-            typeColour.withAlpha(0.0f), typeStrip.getRight(), typeStrip.getCentreY(),
-            false);
-        stripGradient.addColour(0.50, typeColour.withAlpha(themeOpacity));
-        stripGradient.addColour(0.13, typeColour.withAlpha(0.65f * themeOpacity));
-        stripGradient.addColour(0.87, typeColour.withAlpha(0.65f * themeOpacity));
-        g.setGradientFill(stripGradient);
+        g.setColour(typeColour.withAlpha(themeOpacity));
         g.fillRoundedRectangle(typeStrip, 3.5f);
     }
 

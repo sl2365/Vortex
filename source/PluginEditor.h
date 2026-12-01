@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "CompactRadioStyle.h"
 #include <cmath>
 #include <algorithm>
 #include <functional>
@@ -223,7 +224,7 @@ private:
     std::array<Dial*, 26> effectDials {};
     std::array<Dial*, 2> phaserDetailDials {};
     std::array<Dial*, 4> effectLevelDials {};
-    std::array<juce::ToggleButton, 4> effectEnabledButtons {};
+    std::array<dca::compactRadio::LedLabelToggle, 4> effectEnabledButtons {};
     // Invisible hover zones over the painted guide bars; no extra artwork.
     std::array<juce::Label, 4> sweepGuideHotspots {};
     std::array<std::unique_ptr<ButtonAttachment>, 4> effectEnabledAttachments {};
@@ -238,7 +239,7 @@ private:
     juce::Image vortexBackdrop;
     LogoHotspot logoHotspot;
     juce::Label versionLabel;
-    juce::ToggleButton bypassButton;
+    dca::compactRadio::LedLabelToggle bypassButton;
     std::unique_ptr<juce::ParameterAttachment> bypassAttachment;
     juce::ToggleButton mixLockButton;
     juce::ToggleButton presetBrowserButton;
@@ -261,6 +262,8 @@ private:
     std::unique_ptr<FolderTreeItem> presetFolderRoot;
     std::unique_ptr<juce::FileChooser> presetFileChooser;
     std::unique_ptr<juce::AlertWindow> presetFolderNameWindow;
+    std::unique_ptr<juce::AlertWindow> presetOverwriteWindow;
+    std::unique_ptr<juce::AlertWindow> presetDeleteWindow;
     juce::Array<juce::File> visiblePresetFiles;
     juce::File selectedPresetFolder;
     juce::File currentPresetFile;
@@ -304,6 +307,7 @@ private:
     void loadPresetFile(const juce::File&);
     void loadPresetAtBrowserCell(int row, int column);
     void showPresetContextMenu(const juce::File&, juce::Point<int>);
+    void confirmDeletePreset(const juce::File&);
     void showPresetFolderContextMenu(const juce::File&, bool,
                                      juce::Point<int>);
     void copyPreset(const juce::File&);
@@ -317,6 +321,8 @@ private:
     void loadFavouritePresets();
     void saveFavouritePresets() const;
     void saveCurrentPreset();
+    void requestPresetSave(const juce::File&, bool saveAs);
+    void writePresetFile(const juce::File&, bool saveAs, bool overwriteConfirmed);
     void showPresetSaveAs();
     int getNumRows() override;
     void paintListBoxItem(int, juce::Graphics&, int, int, bool) override;
@@ -336,6 +342,7 @@ private:
     bool settingsDirty = false;
     bool restoringLockedMix = false;
     double lockedMixValue = 35.0;
+    bool closingEditor = false;
     bool presetBrowserOpen = false;
     bool favouritesViewSelected = false;
     bool sequencerOpen = false;

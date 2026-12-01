@@ -81,6 +81,7 @@ public:
     // Learning, parameter notifications and sequence disk I/O are on the
     // message thread, independent of whether the editor is open.
     bool isMidiLearnTarget(const juce::String& id) const;
+    void nudgeSequencerPattern(bool gates, int displacement);
     void armMidiLearn(const juce::String& id);
     void cancelMidiLearn();
     void clearMidiLearn(const juce::String& id);
@@ -335,6 +336,7 @@ private:
     std::atomic<bool> pendingProcessingReset { false };
     static constexpr int midiCCCount = 120; // Do not map channel-mode 120-127.
     std::array<std::atomic<std::uint64_t>, midiCCCount> midiIncoming {};
+    std::array<std::atomic<int>, midiCCCount> midiFirstValue {};
     std::array<std::uint64_t, midiCCCount> midiConsumed {};
     std::array<juce::String, midiCCCount> midiMapping {};
     std::atomic<std::uint64_t> midiLatest { 0 };

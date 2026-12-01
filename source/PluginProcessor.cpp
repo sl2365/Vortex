@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "InterfaceStateLogic.h"
 #include "PluginEditor.h"
 #include <cmath>
 #include <cstdint>
@@ -152,12 +153,43 @@ namespace
 {
 constexpr auto waveformMidiId = "sequencerWaveformAction";
 constexpr auto userWaveformMidiId = "sequencerUserWaveformAction";
+bool isSequencerNudge(const juce::String& id)
+{
+    return id == "sequencerStepNudge" || id == "sequencerGateNudge";
+}
 }
 
 bool VortexAudioProcessor::isMidiLearnTarget(const juce::String& id) const
 {
     return id == waveformMidiId || id == userWaveformMidiId
-        || parameters.getParameter(id) != nullptr;
+        || isSequencerNudge(id) || parameters.getParameter(id) != nullptr;
+}
+
+// Called only on the message thread, by either the editor arrows or MIDI.
+void VortexAudioProcessor::nudgeSequencerPattern(bool gates, int displacement)
+{
+    constexpr int count = vortex::sequencer::stepCount;
+    if (displacement % count == 0) return;
+    std::array<juce::RangedAudioParameter*, count> cells {};
+    std::array<float, count> values {};
+    for (int i = 0; i < count; ++i)
+    {
+        const auto index = static_cast<std::size_t>(i);
+        cells[index] = parameters.getParameter(gates
+            ? vortex::sequencer::gateStepParameterId(i)
+            : vortex::sequencer::stepParameterId(i));
+        if (cells[index] == nullptr) return;
+        values[index] = cells[index]->convertFrom0to1(cells[index]->getValue());
+    }
+    for (int i = 0; i < count; ++i)
+    {
+        auto* p = cells[static_cast<std::size_t>(i)];
+        const auto source = static_cast<std::size_t>(
+            dca::interfaceState::nudgeSourceIndex(i, displacement, count));
+        p->beginChangeGesture();
+        p->setValueNotifyingHost(p->convertTo0to1(values[source]));
+        p->endChangeGesture();
+    }
 }
 
 void VortexAudioProcessor::loadMidiMappings()
@@ -238,17 +270,19 @@ void VortexAudioProcessor::clearMidiLearn(const juce::String& id)
 
 void VortexAudioProcessor::captureMidiCC(const juce::MidiBuffer& midi) noexcept
 {
-    if (! midiCaptureEnabled.load(std::memory_order_acquire)) return;
+    if (!midiCaptureEnabled.load(std::memory_order_acquire)) return;
     for (const auto event : midi)
     {
         if (event.numBytes != 3 || (event.data[0] & 0xf0) != 0xb0) continue;
         const int cc = event.data[1] & 0x7f;
         if (cc >= midiCCCount) continue;
-        const auto packed = (++midiSerial << 14)
-            | (static_cast<std::uint64_t>(cc) << 7)
-            | static_cast<std::uint64_t>(event.data[2] & 0x7f);
-        midiIncoming[static_cast<size_t>(cc)].store(packed,
-            std::memory_order_release);
+        const int value = event.data[2] & 0x7f;
+        const auto index = static_cast<std::size_t>(cc);
+        if (midiIncoming[index].load(std::memory_order_relaxed) == 0)
+            midiFirstValue[index].store(value, std::memory_order_relaxed);
+        const auto packed = (++midiSerial << 14) | (static_cast<std::uint64_t>(cc) << 7)
+            | static_cast<std::uint64_t>(value);
+        midiIncoming[static_cast<std::size_t>(cc)].store(packed, std::memory_order_release);
         midiLatest.store(packed, std::memory_order_release);
     }
 }
@@ -260,25 +294,50 @@ void VortexAudioProcessor::timerCallback()
     midiLastDrained = latest;
     if (midiArmedId.isNotEmpty() && (latest >> 14) > midiArmAfter)
     {
-        const auto cc = static_cast<size_t>((latest >> 7) & 0x7f);
+        const auto cc = static_cast<std::size_t>((latest >> 7) & 0x7f);
         if (cc < midiMapping.size())
         {
-            for (auto& id : midiMapping)
-                if (id == midiArmedId) id.clear();
+            for (std::size_t i = 0; i < midiMapping.size(); ++i)
+            {
+                if (midiMapping[i] != midiArmedId) continue;
+                midiMapping[i].clear();
+            }
             midiMapping[cc] = midiArmedId;
             midiArmedId.clear();
             saveMidiMappings();
-            applyMidiLearnValue(midiMapping[cc], static_cast<int>(latest & 0x7f));
-            midiConsumed[cc] = latest;
+            // The learning gesture sets the starting position without moving
+            // the pattern. Subsequent messages use their exact signed change.
+            if (isSequencerNudge(midiMapping[cc]))
+                midiConsumed[cc] = latest;
+            else
+            {
+                // Preserve Vortex's existing single dispatch on learning.
+                applyMidiLearnValue(midiMapping[cc], static_cast<int>(latest & 0x7f));
+                midiConsumed[cc] = latest;
+            }
         }
     }
-    for (size_t cc = 0; cc < midiIncoming.size(); ++cc)
+    for (std::size_t cc = 0; cc < midiIncoming.size(); ++cc)
     {
         const auto event = midiIncoming[cc].load(std::memory_order_acquire);
-        if (event == midiConsumed[cc]) continue;
+        const auto previous = midiConsumed[cc];
+        if (event == previous) continue;
         midiConsumed[cc] = event;
-        if (midiMapping[cc].isNotEmpty())
-            applyMidiLearnValue(midiMapping[cc], static_cast<int>(event & 0x7f));
+        if (isSequencerNudge(midiMapping[cc]))
+        {
+            // Absolute differences telescope: intermediate positions can be
+            // coalesced without losing any net circular displacement.
+            const int before = previous == 0
+                ? midiFirstValue[cc].load(std::memory_order_relaxed)
+                : static_cast<int>(previous & 0x7f);
+            const int shift = dca::interfaceState::absoluteNudgeDelta(
+                before, static_cast<int>(event & 0x7f));
+            if (shift != 0)
+                nudgeSequencerPattern(midiMapping[cc] == "sequencerGateNudge", shift);
+            continue;
+        }
+        if (midiMapping[cc].isEmpty()) continue;
+        applyMidiLearnValue(midiMapping[cc], static_cast<int>(event & 0x7f));
     }
 }
 
@@ -408,6 +467,7 @@ VortexAudioProcessor::VortexAudioProcessor()
     bindParameterPointers();
     for (auto& event : midiIncoming)
         event.store(0, std::memory_order_relaxed);
+    for (auto& first : midiFirstValue) first.store(0, std::memory_order_relaxed);
     for (auto& value : sequencerAnimatedNormalised)
         value.store(-1.0f, std::memory_order_relaxed);
     parameters.state.setProperty("schemaVersion", stateSchemaVersion, nullptr);

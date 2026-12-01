@@ -1,5 +1,18 @@
 # Vortex — Changelog
 
+## 1.26.0 — Template v0.1.28 interface consistency — 1 December 2026
+
+- Port independent absolute MIDI CC STEPS and GATE nudge actions and shared circular 32-cell rotation, retaining existing MIDI assignment IDs and file format.
+- Use the solid Theme bar accent for the TARGETS depth ring and amount arc.
+- Match Template LED-to-label hit areas; additionally constrain Vortex-specific power/status LEDs and custom target-label rows. Retain control styling and positions.
+- Port Template preset overwrite confirmation and Copy / Paste / separator / Delete menu, with confirmed Recycle Bin or Trash deletion and safe modal cleanup.
+- No changes to audio DSP, sequencer playback, parameter layout, preset format or Resources. Windows compilation and host/MIDI testing pending.
+
+## 1.25.4 — Solid theme bar — 30 November 2026
+
+- Remove the horizontal gradient from the coloured Theme bar, retaining its existing colour, dimensions, rounded ends and THEME-controlled opacity.
+- No changes to DSP, sequencer, MIDI Learn, other GUI elements or Resources.
+
 ## 1.25.3 — Match Transform's sequencer drag handles — 28 November 2026
 
 - Replace the custom four-dot vector `::` markers next to sequencer-draggable parameter labels with Transform v1.43.25's actual font-glyph `::` rendering, spacing and fitting logic.
