@@ -175,7 +175,7 @@ The folder is created when needed. `Settings` holds interface settings such as z
 
 ## Interface tips
 
-- **THEME:** At **0%**, the original vortex image is fully visible across the two backgrounds. Turning toward **50%** fades the image to the plain charcoal surround. From **50% to 100%**, the original solid aqua colour fades in. The dark effect/knob panels remain opaque throughout. The two background panels retain their separate boundaries and dark gap.
+- **THEME:** At **0%**, the original vortex image is fully visible across the two backgrounds. Turning toward **50%** fades the image to the plain charcoal surround. From **50% to 100%**, the solid theme colour fades in (aqua by default). The dark effect/knob panels remain opaque throughout. The two background panels retain their separate boundaries and dark gap.
 - **Zoom:** Click the Vortex logo and choose 75%–300% in 25% increments. You can also resize the window manually.
 - **Context help:** Move the pointer over a control to read its short explanation at the bottom of the interface.
 - **Bypassed effects:** Their controls stay editable, although the knobs and guides are dimmed.
@@ -188,9 +188,10 @@ The folder is created when needed. `Settings` holds interface settings such as z
 
 - **Middle-click** any supported knob to restore its original INIT/default parameter value. **Left double-click** restores the value in the loaded/saved preset state. Right or middle double-click does not trigger this preset reset.
 - **GUI Zoom:** Click the logo (hand cursor) for the compact GUI Zoom menu, 75–300% in 25% increments. Click the logo again to dismiss the popup. Ordinary resizing and menu selection affect this DAW instance; **Set as Default** is the only action that changes the global initial zoom in `Vortex_Data/Settings/Settings.ini`.
-- **Theme strip:** Uses a uniform colour across its full width, with maximum opacity at THEME 50%.
+- **Theme strip:** Uses a uniform colour across its full width, with maximum opacity at THEME 50%. Its colour also drives sequencer target-depth indicators.
+- **Theme Editor:** Click the gear next to the preset browser button to open the floating component-colour window. Select a component, edit its colour, copy/paste swatches, reset one or all colours, or load/save/share `.theme` files. Save Default writes `Vortex_Data/Settings/Theme.xml` (with the Template's user-settings fallback if needed) for new instances. The palette and file association remain with the live processor when the editor closes; they are separate from presets, DAW state, artwork blend and sequencer HSL. Vortex includes its own effect-header, sweep-guide, solid surround and bar roles; use Vortex theme files rather than another plugin's different role schema.
 - **Sequencer Colour Lock:** Click the small padlock beside LUM to save the current HSL as the global default and lock it against subsequent effect-preset loads. Yellow means locked; grey means unlocked. Editing away from the saved HSL unlocks; returning to the saved HSL locks again. The DAW retains each instance's actual HSL and lock state. The independent default lives in `Vortex_Data/Settings/SequencerColour.xml`.
-- **MIDI Learn:** Click the MIDI socket icon immediately left of Random. Outlines highlight learnable controls. Left-click a highlighted control and move a MIDI CC to assign it; right-click to clear. Assigned controllers show a blue CC-number badge at the bottom of their knob circle or dropdown rectangle. Assignments are saved in `Vortex_Data/Settings/MidiLearn.ini` and operate with the GUI closed. Incoming CC does not cause audio-thread file access or parameter notifications.
+- **MIDI Learn:** Click the MIDI socket icon immediately left of Random. Outlines highlight learnable controls. Left-click a highlighted control and move a MIDI CC to assign it; right-click to clear. Assigned controllers show a blue CC-number badge at the bottom of their knob circle or dropdown rectangle. HUE, SAT and LUM are not MIDI Learn targets; existing assignments to those three controls are ignored. Assignments are saved in `Vortex_Data/Settings/MidiLearn.ini` and operate with the GUI closed. Incoming CC does not cause audio-thread file access or parameter notifications.
 - **STEPS/GATE MIDI nudge:** Assign an absolute MIDI CC encoder or knob independently to each arrow pair. Learning establishes the starting position without moving the pattern. Each CC increment or decrement rotates the corresponding 32-cell pattern by one cell, including wraparound. Existing mouse arrows use the same rotation.
 - **WAVEFORM/USER MIDI control:** Both sequencer dropdowns are learnable. CC 0–127 maps across the 14 generated waveforms or the current number of saved USER sequences. If USER is empty, it does nothing. The selected name and step graph update in the editor. The same stepped wheel behaviour applies to WAVEFORM, USER and DIRECTION.
 
@@ -217,7 +218,7 @@ The build script does **not** install the plug-in automatically. The documentati
 
 | Item | Value |
 |---|---|
-| Current version | **v1.26.0** |
+| Current version | **v1.27.0** |
 | Plug-in format | Windows x64 VST3 audio effect |
 | Company | Dead Channel Audio |
 | Manufacturer / plug-in codes | `sl23` / `vtx1` |
@@ -232,6 +233,6 @@ The project was developed from the stripped Dusk/Afterglow interface template. I
 
 ### Verification and compatibility
 
-The source has undergone static consistency checks, but the **v1.26.0 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all four engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
+The source has undergone static consistency checks, but the **v1.27.0 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all four engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
 
 Because Vortex has not previously been released, compatibility with older development presets and automation mappings is not guaranteed. There is no migration from the earlier prototype data-folder names.

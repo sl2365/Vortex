@@ -1,4 +1,5 @@
 #pragma once
+#include "ThemePalette.h"
 
 #include <JuceHeader.h>
 #include "VortexSequencer.h"
@@ -104,6 +105,9 @@ public:
         createParameterLayout();
     static juce::File getDataDirectory();
     static juce::File getSettingsDirectory();
+    templateTheme::Palette& componentPalette() noexcept { return componentColours; }
+    juce::File& componentThemeFile() noexcept { return associatedThemeFile; }
+    const juce::File& componentThemeSettings() const noexcept { return themeSettings; }
     static juce::File getPresetsDirectory();
     static juce::File getSequencesDirectory();
     juce::Result savePresetToFile(const juce::File&);
@@ -164,6 +168,8 @@ public:
     }
 
 private:
+    templateTheme::Palette componentColours = templateTheme::factoryPalette();
+    juce::File associatedThemeFile, themeSettings;
     static constexpr int stateSchemaVersion = 5;
     static constexpr int channelCount = 2;
     static constexpr int maxPhaserStages = 12;

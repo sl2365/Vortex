@@ -1,4 +1,5 @@
 #pragma once
+#include "ComponentThemeEditor.h"
 
 #include "PluginProcessor.h"
 #include "CompactRadioStyle.h"
@@ -147,6 +148,7 @@ private:
         bool dragHandleRight = false;
         void setTargetAppearance(bool assigned, juce::Colour accent);
         void setUnassignedColour(juce::Colour colour);
+        void refreshThemeColour();
         void paint(juce::Graphics&) override;
         void mouseDrag(const juce::MouseEvent&) override;
     private:
@@ -179,10 +181,12 @@ private:
     class SequencerPanel;
     class MidiLearnOverlay;
     class FolderTreeItem;
-    class LookAndFeel final : public juce::LookAndFeel_V4
+    class LookAndFeel final : public juce::LookAndFeel_V4, public templateTheme::PaletteProvider
     {
     public:
         explicit LookAndFeel(bool compactPopupFont = false);
+        void setThemePalette(const templateTheme::Palette& palette);
+        const templateTheme::Palette& getThemePalette() const noexcept override { return *componentPalette; }
         juce::Label* createSliderTextBox(juce::Slider&) override;
         juce::Font getPopupMenuFont() override;
         juce::Font getComboBoxFont(juce::ComboBox&) override;
@@ -209,9 +213,13 @@ private:
         }
         juce::Colour getPopupBorderColour() const noexcept
         {
-            return popupBorderColour;
+            return popupBorderColourProvider ? popupBorderColourProvider() : popupBorderColour;
         }
+        void setPopupBorderColourProvider(std::function<juce::Colour()> provider) { popupBorderColourProvider = std::move(provider); }
     private:
+        templateTheme::Palette initialPalette = templateTheme::factoryPalette();
+        const templateTheme::Palette* componentPalette = &initialPalette;
+        std::function<juce::Colour()> popupBorderColourProvider;
         juce::Colour popupBorderColour { 0xff357d8a };
         bool useCompactPopupFont = false;
     };
@@ -231,6 +239,8 @@ private:
     std::array<bool, 4> effectPanelEnabled { true, true, true, true };
     Dial* mixDial = nullptr;
     Dial* outputDial = nullptr;
+    juce::ToggleButton componentThemeButton;
+    std::unique_ptr<templateTheme::ComponentThemeEditor> componentThemeEditor;
     Dial* themeDial = nullptr;
     Dial* browserMixDial = nullptr;
     std::unique_ptr<juce::Drawable> logoDrawable;
@@ -261,6 +271,7 @@ private:
     std::unique_ptr<SequencerPanel> sequencerPanel;
     std::unique_ptr<FolderTreeItem> presetFolderRoot;
     std::unique_ptr<juce::FileChooser> presetFileChooser;
+    bool presetChooserActive = false;
     std::unique_ptr<juce::AlertWindow> presetFolderNameWindow;
     std::unique_ptr<juce::AlertWindow> presetOverwriteWindow;
     std::unique_ptr<juce::AlertWindow> presetDeleteWindow;
@@ -284,6 +295,9 @@ private:
     bool restoreDialFromSavedState(Dial&);
     void updateContextSensitiveHelp();
     juce::Colour panelAccent(int filterIndex) const;
+    juce::Colour colourBarColour() const;
+    void refreshComponentTheme();
+    void updateThemeDialogStacking();
     juce::Colour panelColour(int filterIndex) const;
     void setPresetBrowserOpen(bool);
     void updatePresetBrowserVisibility();

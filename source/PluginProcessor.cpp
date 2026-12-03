@@ -161,6 +161,8 @@ bool isSequencerNudge(const juce::String& id)
 
 bool VortexAudioProcessor::isMidiLearnTarget(const juce::String& id) const
 {
+    if (id == "sequencerHue" || id == "sequencerSaturation" || id == "sequencerLuminance")
+        return false;
     return id == waveformMidiId || id == userWaveformMidiId
         || isSequencerNudge(id) || parameters.getParameter(id) != nullptr;
 }
@@ -473,6 +475,13 @@ VortexAudioProcessor::VortexAudioProcessor()
     parameters.state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     setSavedParameterState(parameters.copyState());
     getSettingsDirectory().createDirectory();
+    themeSettings = getSettingsDirectory();
+    if (themeSettings.createDirectory().failed() || !themeSettings.hasWriteAccess())
+        themeSettings = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile("Dead Channel Audio").getChildFile(juce::String(JucePlugin_Name) + "_Data")
+            .getChildFile("Settings");
+    themeSettings.createDirectory();
+    templateTheme::readTheme(themeSettings.getChildFile("Theme.xml"), componentColours);
     refreshUserSequences();
     loadMidiMappings();
     updateMidiCapture();

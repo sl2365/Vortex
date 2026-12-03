@@ -1,5 +1,12 @@
 # Vortex — Changelog
 
+## 1.27.0 — Component theme editor — 3 December 2026
+
+- Ported the floating theme editor, gear icon, swatches, colour picker, reset, copy/paste, theme file operations and default palette persistence from Template v0.1.34.
+- Adapted the palette to Vortex's solid surround, theme bar, target depth, effect headings and sweep guides; retained independent HSL colours and existing artwork blending.
+- Removed MIDI Learn from HUE, SAT and LUM only; existing mappings to those controls are ignored. Other assignments and nudge behaviour remain unchanged.
+- Adjusted the preset toolbar to accommodate the theme gear and coordinated theme-window stacking with preset/sequence dialogs.
+
 ## 1.26.0 — Template v0.1.28 interface consistency — 1 December 2026
 
 - Port independent absolute MIDI CC STEPS and GATE nudge actions and shared circular 32-cell rotation, retaining existing MIDI assignment IDs and file format.
