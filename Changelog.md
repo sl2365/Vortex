@@ -1,5 +1,14 @@
 # Vortex — Changelog
 
+## 1.28.0 — Template theme, zoom and gate consistency — 8 December 2026
+
+- Ported the exact Template v0.1.41 theme editor: XML files, recursive folder menus, associated-file Save with confirmation, zoom scaling and editable RGB hex preview with paste.
+- Matched the Template logo zoom menu font, row sizing, header and current zoom percentage; retained Vortex colours and zoom defaults.
+- MIDI Map icon uses the same selected colour as the other toolbar icons.
+- ANIMATE, HOST SYNC and polarity LEDs use 8 px rather than the ON LED's 10 px; hit testing matches.
+- Gate Mode is a four-choice compact radio group (INPUT, EFFECT, OUTPUT, OFF), preserving its parameter and MIDI Learn ID.
+- DSP, sequencer engine and artwork/palette roles unchanged.
+
 ## 1.27.0 — Component theme editor — 3 December 2026
 
 - Ported the floating theme editor, gear icon, swatches, colour picker, reset, copy/paste, theme file operations and default palette persistence from Template v0.1.34.

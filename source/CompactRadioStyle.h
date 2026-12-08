@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include <cmath>
+#include <functional>
 
 // Dusk v1.29.1 compactFilterRadio rendering, specialised for radio groups.
 // Heading alignment is left rather than Dusk's centred ComboBox heading.
@@ -17,6 +18,14 @@ inline constexpr int rowHeight = 18;
 inline constexpr int rowPitch = 20;
 inline constexpr int headingInset = static_cast<int>(centreX - diameter * 0.5f);
 inline juce::Colour textColour() { return juce::Colour(0xff8d949e); }
+
+// Smaller solid sequencer status LEDs share this size with their hit test.
+inline constexpr float smallSequencerDiameter = 8.0f;
+inline float labelLedDiameter(const juce::ToggleButton& button)
+{
+    return static_cast<bool>(button.getProperties().getWithDefault("smallSequencerLed", false))
+        ? smallSequencerDiameter : diameter;
+}
 
 // The layout cell may include empty space for alignment, but only the visible
 // LED-to-text span is interactive. Keep that span independent of the glow.
@@ -42,9 +51,10 @@ public:
             : sequencer ? juce::FontOptions(10.5f, juce::Font::bold) : juce::FontOptions(11.0f));
         const float textWidth = juce::GlyphArrangement::getStringWidth(font, getButtonText());
         const float fixedCentre = compact ? centreX : static_cast<float>(getProperties().getWithDefault("fixedLedCentreX", -1.0f));
-        const float left = fixedCentre >= 0.0f ? fixedCentre - diameter * 0.5f
-            : (static_cast<float>(getWidth()) - diameter - 5.0f - textWidth) * 0.5f;
-        const int textX = juce::roundToInt(left + diameter + 5.0f);
+        const float ledDiameter = compact ? diameter : labelLedDiameter(*this);
+        const float left = fixedCentre >= 0.0f ? fixedCentre - ledDiameter * 0.5f
+            : (static_cast<float>(getWidth()) - ledDiameter - 5.0f - textWidth) * 0.5f;
+        const int textX = juce::roundToInt(left + ledDiameter + 5.0f);
         return x >= static_cast<int>(std::floor(left))
             && x < static_cast<int>(std::ceil(static_cast<float>(textX) + textWidth));
     }
@@ -68,8 +78,10 @@ inline void configure(juce::ToggleButton& button)
 }
 
 inline void draw(juce::Graphics& g, juce::ToggleButton& button,
-                 bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
+                 bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown,
+                 const std::function<juce::Colour(juce::Colour)>& resolve = {})
 {
+    const auto ink = [&resolve](juce::Colour c) { return resolve ? resolve(c) : c; };
     const auto bounds = button.getLocalBounds().toFloat();
     const bool active = button.getToggleState();
     const bool enabled = button.isEnabled();
@@ -79,6 +91,7 @@ inline void draw(juce::Graphics& g, juce::ToggleButton& button,
     if (configuredColour.isNotEmpty())
         activeColour = juce::Colour::fromString(configuredColour);
 
+    activeColour = ink(activeColour);
     if (shouldDrawButtonAsHighlighted)
         activeColour = activeColour.brighter(0.10f);
     if (shouldDrawButtonAsDown)
@@ -95,9 +108,9 @@ inline void draw(juce::Graphics& g, juce::ToggleButton& button,
 
     // Compact filter selectors use Transform's radio treatment: a dark
     // centre, grey/amber ring and a small amber dot for the selected item.
-    g.setColour(juce::Colour(0xff24282e));
+    g.setColour(ink(juce::Colour(0xff24282e)));
     g.fillEllipse(ledBounds);
-    g.setColour(active ? activeColour.brighter(0.30f) : juce::Colour(0xff596069));
+    g.setColour(active ? activeColour.brighter(0.30f) : ink(juce::Colour(0xff596069)));
     g.drawEllipse(ledBounds, 1.0f);
     if (active)
     {
@@ -107,7 +120,7 @@ inline void draw(juce::Graphics& g, juce::ToggleButton& button,
 
     g.setColour(button.isEnabled()
         ? button.findColour(juce::ToggleButton::textColourId)
-        : textColour().darker(0.35f));
+        : ink(textColour()).darker(0.35f));
     g.setFont(toggleFont);
     const int textX = juce::roundToInt(centre.x + diameter * 0.5f + 5.0f);
     g.drawFittedText(button.getButtonText(), textX, 0,

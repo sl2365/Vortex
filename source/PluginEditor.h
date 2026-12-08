@@ -184,11 +184,12 @@ private:
     class LookAndFeel final : public juce::LookAndFeel_V4, public templateTheme::PaletteProvider
     {
     public:
-        explicit LookAndFeel(bool compactPopupFont = false);
+        explicit LookAndFeel(bool compactPopupFont = false, bool zoomPopup = false);
         void setThemePalette(const templateTheme::Palette& palette);
         const templateTheme::Palette& getThemePalette() const noexcept override { return *componentPalette; }
         juce::Label* createSliderTextBox(juce::Slider&) override;
         juce::Font getPopupMenuFont() override;
+        void getIdealPopupMenuSectionHeaderSizeWithOptions(const juce::String&, int, int&, int&, const juce::PopupMenu::Options&) override;
         juce::Font getComboBoxFont(juce::ComboBox&) override;
         void drawRotarySlider(juce::Graphics&, int, int, int, int,
                               float, float, float, juce::Slider&) override;
@@ -205,6 +206,7 @@ private:
                                const juce::Drawable*,
                                const juce::Colour*) override;
         void drawPopupMenuBackground(juce::Graphics&, int, int) override;
+        void drawPopupMenuSectionHeader(juce::Graphics&, const juce::Rectangle<int>&, const juce::String&) override;
         juce::PopupMenu::Options getOptionsForComboBoxPopupMenu(
             juce::ComboBox&, juce::Label&) override;
         void setPopupBorderColour(juce::Colour colour)
@@ -222,11 +224,12 @@ private:
         std::function<juce::Colour()> popupBorderColourProvider;
         juce::Colour popupBorderColour { 0xff357d8a };
         bool useCompactPopupFont = false;
+        bool useZoomPopup = false;
     };
 
     VortexAudioProcessor& processor;
     LookAndFeel lookAndFeel;
-    LookAndFeel zoomMenuLookAndFeel { true };
+    LookAndFeel zoomMenuLookAndFeel { false, true };
     juce::Component content;
     std::vector<std::unique_ptr<Dial>> dials;
     std::array<Dial*, 26> effectDials {};
