@@ -588,6 +588,7 @@ juce::Result VortexAudioProcessor::savePresetToFile(
     auto state = parameters.copyState();
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     state.removeProperty("currentPresetPath", nullptr);
+    state.setProperty("fxLevelPins", static_cast<int>(getLevelPins()), nullptr);
     const auto xml = state.createXml();
     if (xml == nullptr)
         return juce::Result::fail("The plugin state could not be encoded.");
@@ -637,6 +638,7 @@ juce::Result VortexAudioProcessor::loadPresetFromFile(
                     child.setProperty("value", defaults[static_cast<size_t>(i)], nullptr);
             }
     }
+    setLevelPins(static_cast<vortex::levelPins::Packed>(static_cast<int>(restored.getProperty("fxLevelPins", 0))));
     setSavedParameterState(restored);
     parameters.replaceState(restored);
     parameters.state.setProperty(
@@ -991,6 +993,39 @@ VortexAudioProcessor::createParameterLayout()
         layout.push_back(std::make_unique<APB>(
             juce::ParameterID(entry.first, 1), entry.second, true));
 
+    for (size_t e=0; e<vortex::expansion::engines.size(); ++e)
+    {
+        const auto& engine=vortex::expansion::engines[e];
+        for (size_t c=0; c<engine.controls.size(); ++c)
+        {
+            const auto& control=engine.controls[c];
+            if (vortex::expansion::isWaveControl(static_cast<int>(e), static_cast<int>(c)))
+            {
+                juce::StringArray choices;
+                for (const auto* name : vortex::expansion::waveNames) choices.add(name);
+                layout.push_back(std::make_unique<APC>(juce::ParameterID(control.id, 1), control.name, choices, 0));
+                continue;
+            }
+            if (vortex::expansion::isRhythmRate(static_cast<int>(e),static_cast<int>(c)))
+            {
+                juce::StringArray choices;
+                for (int i=0;i<vortex::rhythm::rateCount(e==8);++i) choices.add(vortex::rhythm::rateName(i,e==8));
+                layout.push_back(std::make_unique<APC>(juce::ParameterID(control.id,1),control.name,choices,juce::roundToInt(control.initial)));
+                continue;
+            }
+            auto range = juce::NormalisableRange<float>(control.lo, control.hi, control.step);
+            const juce::String id(control.id);
+            if (id == "rngRate") range.setSkewForCentre(100.0f);
+            else if (id == "ensRate") range.setSkewForCentre(0.8f);
+            else if (id == "rotRate") range.setSkewForCentre(2.0f);
+            else if (id == "trmRate" || id == "panRate") range.setSkewForCentre(3.0f);
+            else if (id == "rotAccel") range.setSkewForCentre(1.0f);
+            else if (id == "dimRate") range.setSkewForCentre(0.9f);
+            layout.push_back(std::make_unique<APF>(juce::ParameterID(control.id, 1),
+                control.name, range, control.initial));
+        }
+        layout.push_back(std::make_unique<APB>(juce::ParameterID(engine.powerId, 1), engine.powerName, false));
+    }
     return { layout.begin(), layout.end() };
 }
 
@@ -1002,6 +1037,13 @@ void VortexAudioProcessor::bindParameterPointers()
         jassert(value != nullptr);
         return value;
     };
+    for (size_t e=0; e<expansionParameters.size(); ++e)
+    {
+        const auto& engine = vortex::expansion::engines[e];
+        auto& ext = expansionParameters[e];
+        ext.enabled = bind(engine.powerId);
+        for (size_t c=0; c<ext.controls.size(); ++c) ext.controls[c] = bind(engine.controls[c].id);
+    }
     raw.chorusRate = bind(ParameterIds::chorusRate);
     raw.chorusDepth = bind(ParameterIds::chorusDepth);
     raw.chorusVoices = bind(ParameterIds::chorusVoices);
@@ -1179,6 +1221,8 @@ bool VortexAudioProcessor::isBusesLayoutSupported(
 
 void VortexAudioProcessor::resetEffectState() noexcept
 {
+    expansionBank.reset();
+    for (auto& guide : expansionGuideDisplay) guide.count.store(0, std::memory_order_relaxed);
     for (auto& line : chorusDelay)
         std::fill(line.begin(), line.end(), 0.0f);
     for (auto& line : flangerDelay)
@@ -1309,6 +1353,7 @@ void VortexAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     for (auto& line : doublerDelay)
         line.assign(static_cast<size_t>(juce::jmax(4096,
             juce::roundToInt(currentSampleRate * 1.350))), 0.0f);
+    expansionBank.prepare(currentSampleRate);
     resetEffectState();
     const auto resetSmoother = [this](LinearSmoother& smoother, float value)
     {
@@ -1322,6 +1367,11 @@ void VortexAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     for (size_t i = 0; i < effectLevelValues.size(); ++i)
         resetSmoother(effectLevelValues[i],
             juce::jlimit(0.0f, 2.0f, load(raw.effectLevels[i]) * 0.01f));
+    for (auto& ext : expansionParameters)
+    {
+        resetSmoother(ext.gain, load(ext.enabled) >= 0.5f ? 1.0f : 0.0f);
+        for (size_t c=0; c<ext.controls.size(); ++c) resetSmoother(ext.smoothed[c], load(ext.controls[c]));
+    }
     resetSmoother(chorusRateValue, load(raw.chorusRate));
     resetSmoother(chorusLfoShapeValue, load(raw.chorusLfoShape));
     resetSmoother(chorusDepthValue, load(raw.chorusDepth));
@@ -1534,6 +1584,44 @@ void VortexAudioProcessor::processBlock(
                 bipolar, unipolarNegative)
             : base;
     };
+    bool expansionActive = false;
+    for (int e=0; e<vortex::expansion::engineCount; ++e)
+    {
+        auto& ext = expansionParameters[static_cast<size_t>(e)];
+        const auto& def = vortex::expansion::engines[static_cast<size_t>(e)];
+        ext.gain.setTargetValue(sequenced(vortex::expansion::targetChoice(e, vortex::expansion::controlCount), ext.enabled) >= 0.5f ? 1.0f : 0.0f);
+        expansionActive = expansionActive || ext.gain.getCurrentValue() > 0.0f || ext.gain.getTargetValue() > 0.0f;
+        for (int c=0; c<vortex::expansion::controlCount; ++c)
+        {
+            const auto i=static_cast<size_t>(c);
+            ext.smoothed[i].setTargetValue(juce::jlimit(def.controls[i].lo, def.controls[i].hi,
+                sequenced(vortex::expansion::targetChoice(e, c), ext.controls[i])));
+        }
+    }
+    // Obtain rhythm timing independently of sequencer host-sync settings.
+    // Never alter the original sequencer clock or its fallback tempo.
+    auto rhythmPosition=hostPosition;
+    const bool rhythmActive=expansionParameters[7].gain.getCurrentValue()>0.0f || expansionParameters[7].gain.getTargetValue()>0.0f
+        || expansionParameters[8].gain.getCurrentValue()>0.0f || expansionParameters[8].gain.getTargetValue()>0.0f;
+    if(rhythmActive && !rhythmPosition.hasValue())
+        if(auto* playhead=getPlayHead()) rhythmPosition=playhead->getPosition();
+    double rhythmBpm=120.0,rhythmBeat=0.0; bool rhythmLocked=false;
+    if(rhythmPosition.hasValue())
+    {
+        if(const auto t=rhythmPosition->getBpm())
+            if(std::isfinite(*t) && *t>0.0) rhythmBpm=juce::jlimit(10.0,1000.0,*t);
+        if(const auto beat=rhythmPosition->getPpqPosition())
+            if(std::isfinite(*beat) && rhythmPosition->getIsPlaying()) {rhythmBeat=*beat;rhythmLocked=true;}
+    }
+    expansionBank.setRhythmClock(rhythmBpm,rhythmBeat,rhythmActive && rhythmLocked);
+    for(int e=7;e<9;++e)
+        if((expansionParameters[static_cast<size_t>(e)].gain.getCurrentValue()<=0.0f && expansionParameters[static_cast<size_t>(e)].gain.getTargetValue()<=0.0f)
+            || (bypassValue.getCurrentValue()>=1.0f && load(raw.bypass)>=0.5f))
+            expansionBank.resetRhythmEngine(e);
+    // Advance inactive control ramps once per block, not once per sample.
+    for (auto& ext : expansionParameters)
+        if (ext.gain.getCurrentValue() <= 0.0f && ext.gain.getTargetValue() <= 0.0f)
+            for (auto& control : ext.smoothed) control.skip(sampleCount);
     chorusRateValue.setTargetValue(juce::jlimit(0.01f, 10.0f,
         sequenced(vortex::sequencer::chorusRateTargetChoice, raw.chorusRate)));
     chorusLfoShapeValue.setTargetValue(juce::jlimit(0.0f, 7.0f,
@@ -1977,11 +2065,12 @@ void VortexAudioProcessor::processBlock(
                                 modulationRoundedSquareTable) - firstWave);
                     // Curved and discontinuous LFO choices must not jump the
                     // fractional delay reader abruptly at the waveform wrap.
-                    // The default sine remains unfiltered as in v1.23.1.
+                    // A normally tracking sine remains unfiltered.
                     auto& waveState = chorusWaveSmoothed[c][v];
-                    const float smoothingAlpha = chorusLfoShape < 0.0001f
-                        ? 1.0f : chorusWaveSmoothingAlpha;
-                    waveState += smoothingAlpha * (requestedWave - waveState);
+                    waveState = vortex::expansion::advanceModulationWave(waveState, requestedWave, chorusLfoShape,
+                        chorusWaveSmoothingAlpha,
+                        14.0f * chorusRate / static_cast<float>(currentSampleRate) + 0.00001f,
+                        chorusDepth * static_cast<float>(currentSampleRate * .001));
                     const float tapOffsetMs = 0.15f
                         + 12.0f * static_cast<float>(voice) / 7.0f;
                     const float delayMs = tapOffsetMs + chorusPreDelay
@@ -2078,11 +2167,11 @@ void VortexAudioProcessor::processBlock(
                     ? firstWave : juce::jmap(blend, firstWave,
                         waveAt(nextShape));
                 // Smooth steep/switching waveforms before moving the all-pass
-                // frequencies; the default sine remains unfiltered.
+                // frequencies; a normally tracking sine remains unfiltered.
                 auto& waveState = phaserWaveSmoothed[c];
-                const float alpha = phaserLfoShape < 0.0001f
-                    ? 1.0f : chorusWaveSmoothingAlpha;
-                waveState += alpha * (requestedWave - waveState);
+                waveState = vortex::expansion::advanceModulationWave(waveState, requestedWave, phaserLfoShape,
+                    chorusWaveSmoothingAlpha,
+                    7.0f * phaserRate / static_cast<float>(currentSampleRate) + 0.00001f, 0.0f);
                 const float phaserWave = waveState;
                 const float maxFrequency = juce::jmin(12000.0f,
                     static_cast<float>(currentSampleRate * 0.40));
@@ -2175,10 +2264,11 @@ void VortexAudioProcessor::processBlock(
                         * (getFlangerWave(nextShape) - firstWave);
                 // Smooth discontinuous waveforms and parameter transitions
                 // before converting the LFO into a fractional delay position.
-                const float smoothingAlpha = flangerShape < 0.0001f
-                    ? 1.0f : chorusWaveSmoothingAlpha;
                 auto& waveState = flangerWaveSmoothed[c];
-                waveState += smoothingAlpha * (requestedWave - waveState);
+                waveState = vortex::expansion::advanceModulationWave(waveState, requestedWave, flangerShape,
+                    chorusWaveSmoothingAlpha,
+                    7.0f * flangerRate / static_cast<float>(currentSampleRate) + 0.00001f,
+                    2.5f * flangerDepth * static_cast<float>(currentSampleRate * .001));
                 const float flangerWave = 0.5f + 0.5f * waveState;
                 const float flangeMs = 0.4f + flangerOffset
                     + 5.0f * flangerDepth * flangerWave;
@@ -2359,14 +2449,47 @@ void VortexAudioProcessor::processBlock(
             effectLevelValues[1].getNextValue(),
             effectLevelValues[2].getNextValue(),
             effectLevelValues[3].getNextValue() };
+        // A single shared input history services the new delay-based engines.
+        // Retain it when bypassed, but skip every inactive modulation engine.
+        expansionBank.push({ effectInputL, effectInputR });
+        vortex::expansion::Stereo expandedWet {};
+        float expandedGain = 0.0f;
+        std::array<vortex::expansion::Values,vortex::expansion::wetInsertEngines.size()> insertValues {};
+        std::array<float,vortex::expansion::wetInsertEngines.size()> insertGains {};
+        if (expansionActive)
+            for (int e=0; e<vortex::expansion::engineCount; ++e)
+            {
+                auto& ext = expansionParameters[static_cast<size_t>(e)];
+                if (ext.gain.getCurrentValue() <= 0.0f && ext.gain.getTargetValue() <= 0.0f)
+                    continue;
+                const float enabled = ext.gain.getNextValue();
+                vortex::expansion::Values values {};
+                for (size_t c=0; c<values.size(); ++c) values[c] = ext.smoothed[c].getNextValue();
+                if (!anyEffectAudible || enabled <= 0.0f) continue;
+                if (e == 3 && activeChannels == 1) continue; // Auto Pan is stereo-only.
+                if (vortex::expansion::isWetInsert(e)) {
+                    const auto i=static_cast<size_t>(vortex::expansion::wetInsertIndex(e));
+                    insertValues[i]=values;
+                    insertGains[i]=enabled;
+                    continue;
+                }
+                const auto result = expansionBank.process(e, { effectInputL, effectInputR }, values, activeChannels == 1);
+                const float level = values.back() * .01f;
+                for (size_t c=0; c<expandedWet.size(); ++c) expandedWet[c] += result[c] * enabled * level;
+                expandedGain += enabled;
+            }
+        expansionBank.advance();
         float wetL = 0.0f, wetR = 0.0f;
+        // INPUT gate still affects the dry path only. When a wet insert is
+        // active, its dry-source wet-bus fallback is an effect input.
+        const float wetFallbackGate = dryGate + (*std::max_element(insertGains.begin(),insertGains.end()))*(1.0f-dryGate);
         for (int channel = 0; channel < activeChannels; ++channel)
         {
             const size_t c = static_cast<size_t>(channel);
             const float input = channel == 0 ? effectInputL : effectInputR;
             const float enabledSum = effectGains[0] + effectGains[1]
                 + effectGains[2] + effectGains[3];
-            // Equal-weight parallel blend of only the enabled engines.
+            // Equal-weight parallel blend of only the enabled non-insert engines.
             // The dry term makes the transition continuous when the last LED
             // fades out, including the zero-engines-enabled case.
             const float manualWet = (
@@ -2374,13 +2497,38 @@ void VortexAudioProcessor::processBlock(
                 + effectGains[1] * engineLevels[1] * phaserSamples[c]
                 + effectGains[2] * engineLevels[2] * flangerSamples[c]
                 + effectGains[3] * engineLevels[3] * doublerSamples[c]
-                // The no-engine fallback is dry, so INPUT gating covers it.
-                + juce::jmax(0.0f, 1.0f - enabledSum) * input * dryGate)
+                // INPUT gating covers the dry fallback when no insert is active.
+                + juce::jmax(0.0f, 1.0f - enabledSum) * input * wetFallbackGate)
                     / juce::jmax(1.0f, enabledSum);
-            const float wet = manualWet;
+            const float wet = expandedGain <= 0.0f ? manualWet :
+                (effectGains[0] * engineLevels[0] * chorusSamples[c]
+                 + effectGains[1] * engineLevels[1] * phaserSamples[c]
+                 + effectGains[2] * engineLevels[2] * flangerSamples[c]
+                 + effectGains[3] * engineLevels[3] * doublerSamples[c]
+                 + expandedWet[c]
+                 + juce::jmax(0.0f, 1.0f - enabledSum - expandedGain) * input * wetFallbackGate)
+                / juce::jmax(1.0f, enabledSum + expandedGain);
             if (channel == 0) wetL = wet;
             else wetR = wet;
         }
+        // Amplitude and stereo movement must not be averaged with unaffected
+        // parallel branches. Apply Tremolo, Auto Pan, Stutter and Pumper in that order.
+        // The original master dry/wet mix and gate semantics remain intact.
+        vortex::expansion::Stereo insertWet {wetL, activeChannels == 1 ? wetL : wetR};
+        for (size_t i=0;i<insertGains.size();++i)
+        {
+            if (insertGains[i]<=0.0f)
+            {
+                // Track the actual input at Stutter's insert position, even while off.
+                if (vortex::expansion::wetInsertEngines[i]==7) expansionBank.observeStutterInput(insertWet);
+                continue;
+            }
+            const auto result=expansionBank.process(vortex::expansion::wetInsertEngines[i], insertWet, insertValues[i], activeChannels==1);
+            insertWet=vortex::expansion::blendWetInsert(insertWet,result,insertGains[i],insertValues[i].back()*.01f);
+        }
+        expansionBank.advanceRhythmClock();
+        wetL=insertWet[0];
+        if(activeChannels==2) wetR=insertWet[1];
         if (++chorusWriteIndex == static_cast<int>(chorusDelay[0].size()))
             chorusWriteIndex = 0;
         if (++flangerWriteIndex == static_cast<int>(flangerDelay[0].size()))
@@ -2458,6 +2606,17 @@ void VortexAudioProcessor::processBlock(
             right[sample] = sanitiseSample(
                 processedR + (dryR - processedR) * bypass, 64.0f);
     }
+    for (int e=0; e<vortex::expansion::engineCount; ++e)
+    {
+        const auto i=static_cast<size_t>(e);
+        const auto& g=expansionBank.guide(e);
+        auto& dst=expansionGuideDisplay[i];
+        const bool active=expansionParameters[i].gain.getCurrentValue() > 0.0f && bypassValue.getCurrentValue() < 1.0f;
+        for (size_t v=0; v<g.position.size(); ++v) dst.position[v].store(g.position[v], std::memory_order_relaxed);
+        dst.low.store(g.low, std::memory_order_relaxed);
+        dst.high.store(g.high, std::memory_order_relaxed);
+        dst.count.store(active ? g.count : 0, std::memory_order_relaxed);
+    }
     // The guide used only the last processed Phaser values in the original
     // code. Preserve the exact formula, but avoid two exp2() calls per sample.
     if (phaserGuideWasActive)
@@ -2503,6 +2662,7 @@ void VortexAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
 {
     auto state = parameters.copyState();
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
+    state.setProperty("fxLevelPins", static_cast<int>(getLevelPins()), nullptr);
     state.setProperty("instanceGuiZoom", getInstanceZoom(), nullptr);
     state.setProperty("instanceColourLocked", isColourLocked(), nullptr);
     if (const auto xml = state.createXml())
@@ -2527,6 +2687,7 @@ void VortexAudioProcessor::setStateInformation(const void* data, int size)
     const bool restoredColourLock = static_cast<bool>(
         state.getProperty("instanceColourLocked", false));
     state.removeProperty("instanceColourLocked", nullptr);
+    setLevelPins(static_cast<vortex::levelPins::Packed>(static_cast<int>(state.getProperty("fxLevelPins", 0))));
     setSavedParameterState(state);
     parameters.replaceState(state);
     // The explicit per-instance lock state wins over any HSL listeners

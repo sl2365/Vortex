@@ -11,9 +11,9 @@
 
 ![Vortex](Resources/Vortex.jpg)
 
-Vortex is a Windows x64 VST3 modulation effect that combines **Chorus, Phaser, Flanger and Vocal Doubler** in one plug-in. Use an individual effect for traditional modulation, or enable several at once to build layered textures. Each effect has its own controls, on/off switch, live modulation guide and level, while a shared 32-step parameter sequencer offers more elaborate rhythmic movement.
+Vortex is a Windows x64 VST3 modulation effect that combines **Chorus, Phaser, Flanger, Vocal Doubler, Ensemble, Rotary, Tremolo, Auto Pan, Vibrato, Dimension, Ring Mod, Stutter and Pumper** in one plug-in. Use an individual effect for traditional modulation, or enable several at once to build layered textures. Each effect has its own controls, on/off switch, live modulation guide and level, while a shared 32-step parameter sequencer offers more elaborate rhythmic movement.
 
-The interface is designed for immediate adjustment: the four effects remain visible together, and the more powerful modulation and gate tools can be opened when needed. Click the Vortex logo for a zoom menu offering **75% to 300%**, in 25% increments. Manual window resizing is also supported; the selected size is saved for later use.
+The interface is designed for immediate adjustment: the four original effects remain visible together on FX page 1, while pages 2–4 provide the additional engines, and the more powerful modulation and gate tools can be opened when needed. Click the Vortex logo for a zoom menu offering **75% to 300%**, in 25% increments. Manual window resizing is also supported; the selected size is saved for later use.
 
 Credits: Many thanks to Artvera for the logo.
 
@@ -29,11 +29,11 @@ Credits: Many thanks to Artvera for the logo.
 2. Switch on **CHORUS**, **PHASER**, **FLANGER** or **DOUBLER** using the amber LED at the top-left of its panel. Switch the other effects off to hear one at a time.
 3. Set the main **MIX** control to around **50%** as a starting point, and use **OUT** to adjust overall output level.
 4. Turn **RATE** and **DEPTH** to explore the modulation. Chorus, Phaser and Flanger also have a **WAVE** knob to choose the movement shape.
-5. Enable additional effects and adjust the four small top-row **LEVEL** knobs to balance them. Open the sequencer when you want programmed changes.
+5. Enable additional effects and adjust their **LEVEL** knobs on the FX 4 mixer. Choose **FX 1**, **2**, **3** or **4** using the radio selector beside the logo. All enabled engines remain active, including those on hidden pages. Open the sequencer when you want programmed changes.
 
-Each effect is processed in parallel, not in series. The main MIX sets the overall dry/wet balance; individual LEVEL controls adjust only their effect's processed sound.
+Chorus, Phaser, Flanger, Doubler, Ensemble, Rotary, Vibrato, Dimension and Ring Mod run in parallel. Tremolo, Auto Pan, Stutter and Pumper are wet-bus inserts, in that order, so other enabled effects cannot fill in their gain or stereo modulation. The main MIX sets the overall dry/wet balance. For full tremolo silence and hard-left/right Auto Pan, set MIX to 100%; lower MIX values deliberately retain unmodulated dry signal. Individual LEVEL controls adjust their effect's processed sound.
 
-## The four effects
+## The original four effects
 
 ### Chorus
 
@@ -101,7 +101,7 @@ For a natural double, start with several voices, moderate Spread and short Timin
 
 ## Waveforms and live modulation guides
 
-Chorus, Phaser and Flanger share eight **WAVE** choices: **Sine, Triangle, Sawtooth, Ramp, Exponential, Inverse Exponential, Random and Rounded Square**. Their individual RATE knobs control how quickly those waveforms move.
+Chorus, Phaser, Flanger, Tremolo, Auto Pan and Vibrato share eight **WAVE** choices: **Sine, Triangle, Sawtooth, Ramp, Exponential, Inverse Exponential, Random and Rounded Square**. Their individual RATE knobs control how quickly those waveforms move.
 
 Each effect panel has a live modulation guide beside its heading. It measures the effect's actual timing or frequency behaviour; it is **not a level meter**:
 
@@ -124,9 +124,37 @@ When an effect is switched off, its guide becomes a stationary grey track withou
 
 The **amber LED** in each panel switches that effect on or off. When an effect is off, its knobs and readouts are **dimmed but still adjustable**. This lets you prepare a different sound while the effect is silent, then bring it back in for performance.
 
-The four coloured LEVEL labels and their small knobs in the top row set independent wet levels for **CHORUS**, **PHASER**, **DOUBLER** and **FLANGER**. Each runs from **0% to 200%**, with **100%** as unity gain. Use these to balance the effects; use the main MIX for their combined dry/wet blend and OUT for final output level.
+The **FX MIX** panel on the right of FX page 4 contains all thirteen effect LEVEL knobs in two rows. Each runs from **0% to 200%**, with **100%** as unity gain. The abbreviated captions have full effect names in the help strip. Inactive effects are dimmed but remain editable. Parallel-engine levels control their contribution to the wet bus; insert-engine levels scale the processed bus, so turning an active insert to 0% silences that bus rather than bypassing the insert. Use each effect’s power LED to bypass it. The main MIX and OUT still control the overall dry/wet balance and final output level.
+
+Click the small green pin LED to the left of any FX MIX knob to show a second copy of its header and rotary control in the top toolbar (no value box). Pin up to five levels, in the order selected; click a lit LED to remove that pin and close the gap. Once five are pinned, unpin one before adding another. Both copies adjust the same parameter, and the toolbar stays accessible across all FX pages and the preset browser. The pin layout is stored in presets and DAW instance state, independent of effect power. Save or Save As to keep the layout with a preset.
 
 The master power button bypasses Vortex's effect processing as a whole. Disabled effects and a fully bypassed plug-in also avoid unnecessary expensive DSP calculations to reduce CPU use.
+
+## Additional effects
+
+Select FX page 1, 2, 3 or 4 using the radio group beside the logo. The original page and all four original movement guides remain in their original positions. Page 2 contains Ensemble, Rotary, Tremolo and Auto Pan; page 3 contains Vibrato, Dimension, Ring Mod and Stutter; page 4 contains Pumper on the left and the centralized FX MIX panel on the right. Each new engine is initially off and has six effect controls, a power LED, a live guide and a separate LEVEL knob on page 4. Every knob and power switch is host-automatable; knobs can be dragged into any of the existing 16 sequencer slots, and MIDI Learn is available. The sequencer has 118 available targets in total. The randomiser operates on the current page, preserving power, levels and shared controls.
+
+| Engine | Controls and operation |
+|---|---|
+| Ensemble | RATE, DEPTH (ms), DELAY (ms), SHIM (Shimmer: independent random drift), VOICES (1–8), WIDTH. Independent slow/fast modulation, staggered delay voices, stronger stereo placement and random drift. Rate 0.03–8 Hz; Depth 0–20 ms. |
+| Rotary | RATE, DEPTH, BALANCE, DIST, DRIVE, ACCEL. Separate bass and treble rotor clocks, Doppler delays, directional gain and soft saturation. RATE 0.05–15 Hz; ACCEL (0.03–8 s) changes how quickly the rotors reach a new target speed. |
+| Tremolo | RATE, DEPTH, WAVE, STEREO, HARM, CURVE. Rate 0.02–40 Hz; eight named waveforms, strong gain curvature, alternating low/high-band modulation and full wet-bus attenuation. |
+| Auto Pan | RATE, DEPTH, WAVE, PHASE, CENTRE, SPREAD. Rate 0.02–30 Hz; full-field stereo source panning across the wet bus, pronounced pulse shapes and independent phase; has no effect on mono hosts. |
+| Vibrato | RATE, DEPTH (ms), DELAY (ms), DRIFT, STEREO, WAVE. Moving delay for pitch modulation. Try MIX at 100% for isolated vibrato. |
+| Dimension | RATE, DEPTH (ms), DELAY (ms), WIDTH, TONE, CROSS. Four complementary modulated taps, rate 0.05–6 Hz, depth 0–10 ms and base delay 5–35 ms, with stronger controllable stereo separation and crossfeed. |
+| Ring Mod | RATE (Hz), DEPTH, WAVE, STEREO, BIAS, TONE. Bipolar carrier multiplication with optional unipolar AM component. |
+| Stutter | RATE (1/2–1/128 including triplets), DEPTH, REPS (1–64 or Freeze), GATE, REV, FADE. Capture a slice of the wet bus and repeat, reverse or gate it. |
+| Pumper | RATE (1/1–1/128 including triplets), DEPTH, ATTACK, HOLD, REL, SHAPE. Host-synchronised pumping with an editable duck/hold/recovery envelope. |
+
+Live bars represent actual delay positions, rotor positions, amplitude gains, pan positions or carrier gains as appropriate. The new delay and carrier engines share the parallel wet bus; Tremolo, Auto Pan, Stutter and Pumper act on the combined wet signal before the existing gate/mix/output stages. Their effect depth is not diluted by the other enabled wet branches. Non-sine delay waveforms use bounded read-head movement to reduce sharp transitions. The original parallel wet-bus calculation is retained when no expansion effect is active. Tremolo, Auto Pan and Vibrato use the same eight named modulation waveforms as the original effects. Ring Mod has those same carrier choices with harmonic-limited periodic shapes and smooth random movement. Ring Mod is not oversampled; audio-rate sidebands may still alias at extreme settings.
+
+### Stutter
+
+On FX page 3, switch Stutter on and select RATE (try 1/16). Stutter continuously retains recent input at its wet-bus position, including when switched off. With a valid recent slice, it begins repeating immediately; if the input has been silent it waits for audio and captures a complete slice. REPS chooses how many times to repeat before refreshing from the live input history, with no compulsory dry capture gap when fresh history is available. At the lowest REPS setting, **Freeze** holds the captured slice indefinitely; increase REPS to resume fresh captures. Rate or material tempo changes take effect at the next repeat boundary. GATE shortens each repeat, REV continuously blends the forward and reversed slice, and FADE adjusts the dry/repeat boundary crossfade to soften clicks. DEPTH blends the repeat with the live wet input; LEVEL adjusts the processed output. The guide displays slice position and repeat activity. Stutter matches the host tempo (120 BPM fallback) but does not wait for a host bar boundary. Use master MIX at 100% to hear the full repeats.
+
+### Pumper
+
+On FX page 4, choose a note division and adjust DEPTH for the amount of ducking. ATTACK lowers the gain, HOLD retains the attenuation, and REL restores unity; the three durations are percentages of the cycle and are scaled proportionally if their sum exceeds 100%. SHAPE adjusts release curvature rather than selecting an LFO waveform. Negative values recover faster; positive values recover more slowly. Drag the three nodes horizontally to edit the envelope durations, or the first node vertically to adjust DEPTH. The main curve shows the editable envelope; the second curve and moving dot show the effective modulation and actual smoothed gain while enabled. Pumper follows the host's beat grid when transport timing is available; otherwise it runs at the host tempo, or 120 BPM if unavailable. Use MIX at 100% for complete attenuation.
 
 ## Using the 32-step sequencer
 
@@ -218,7 +246,7 @@ The build script does **not** install the plug-in automatically. The documentati
 
 | Item | Value |
 |---|---|
-| Current version | **v1.28.0** |
+| Current version | **v1.30.3** |
 | Plug-in format | Windows x64 VST3 audio effect |
 | Company | Dead Channel Audio |
 | Manufacturer / plug-in codes | `sl23` / `vtx1` |
@@ -229,10 +257,10 @@ The build script does **not** install the plug-in automatically. The documentati
 | Runtime data folder | `Vortex_Data` beside the VST3 |
 | Audio framework | JUCE 9.0.4 |
 
-The project was developed from the stripped Dusk/Afterglow interface template. It retains the original 32-step sequencer and 16 assignable target slots, with additional targets for Vortex's effects and waveforms. The effect engines use parallel wet routing, parameter smoothing and per-engine bypass fades. Inactive effects continue to skip their expensive DSP once their bypass fades finish. This version also reduces active-engine CPU work through cached stationary control calculations, cheaper delay-buffer indexing, an accurately interpolated phaser coefficient lookup, and fewer redundant Doubler reads. Isolated numerical tests passed; full Windows VST3 CPU measurements remain outstanding.
+The project was developed from the stripped Dusk/Afterglow interface template. It retains the original 32-step sequencer and 16 assignable target slots, with additional targets for Vortex's effects and waveforms. The delay and carrier engines use parallel wet routing, followed by the Tremolo, Auto Pan, Stutter and Pumper wet inserts, with parameter smoothing and per-engine bypass fades. Inactive effects continue to skip their expensive DSP once their bypass fades finish. This version also reduces active-engine CPU work through cached stationary control calculations, cheaper delay-buffer indexing, an accurately interpolated phaser coefficient lookup, and fewer redundant Doubler reads. Isolated numerical tests passed; full Windows VST3 CPU measurements remain outstanding.
 
 ### Verification and compatibility
 
-The source has undergone static consistency checks, but the **v1.28.0 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all four engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
+The source has undergone static consistency checks, but the **v1.30.3 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
 
-Because Vortex has not previously been released, compatibility with older development presets and automation mappings is not guaranteed. There is no migration from the earlier prototype data-folder names.
+The current thirteen-engine parameter layout uses state schema 9. Older development preset and DAW state files using schema 8 or earlier are rejected; no migration is supplied. The existing parameter IDs and first 102 sequencer target choices remain unchanged.

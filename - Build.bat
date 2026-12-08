@@ -25,7 +25,7 @@ set "BUNDLE_BINARY=%BUILD_DIR%\Vortex_artefacts\Release\VST3\Vortex.vst3\Content
 set "FINAL_PLUGIN=%DIST_DIR%\Vortex.vst3"
 
 echo.
-echo Vortex 64-bit VST3 - v1.28.0 Build
+echo Vortex 64-bit VST3 - v1.30.3 Build
 echo ======================================
 echo.
 
@@ -41,7 +41,7 @@ echo.
 echo [1/4] Checking requirements...
 if not exist "%CMAKE_EXE%" goto :missing_cmake
 if not exist "%JUCE_CMAKE%" goto :missing_juce
-for %%F in (CMakeLists.txt PluginProcessor.cpp PluginProcessor.h PluginEditor.cpp PluginEditor.h VortexSequencer.h) do (
+for %%F in (CMakeLists.txt PluginProcessor.cpp PluginProcessor.h PluginEditor.cpp PluginEditor.h VortexSequencer.h VortexExpansion.h VortexRhythm.h FxLevelPins.h) do (
     if not exist "%SOURCE_DIR%\%%F" goto :missing_source
 )
 if not exist "%PROJECT_ROOT%Resources\logo.png" if not exist "%PROJECT_ROOT%Resources\logo.svg" goto :missing_logo

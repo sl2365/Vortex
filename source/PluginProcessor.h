@@ -3,6 +3,8 @@
 
 #include <JuceHeader.h>
 #include "VortexSequencer.h"
+#include "VortexExpansion.h"
+#include "FxLevelPins.h"
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -113,6 +115,14 @@ public:
     juce::Result savePresetToFile(const juce::File&);
     juce::Result loadPresetFromFile(const juce::File&);
     juce::File getCurrentPresetFile() const;
+    vortex::levelPins::Packed getLevelPins() const noexcept
+    {
+        return levelPins.load(std::memory_order_relaxed);
+    }
+    void setLevelPins(vortex::levelPins::Packed packed) noexcept
+    {
+        levelPins.store(vortex::levelPins::sanitise(packed), std::memory_order_relaxed);
+    }
     std::optional<float> getSavedParameterValue(
         const juce::String& parameterId) const;
     int getActiveSequencerStep() const noexcept
@@ -167,10 +177,23 @@ public:
                  doublerDisplayMaximumMs.load(std::memory_order_relaxed) };
     }
 
+    vortex::expansion::Guide getExpansionGuide(int engine) const noexcept
+    {
+        vortex::expansion::Guide result;
+        if (engine < 0 || engine >= vortex::expansion::engineCount) return result;
+        const auto& src = expansionGuideDisplay[static_cast<size_t>(engine)];
+        result.count = src.count.load(std::memory_order_relaxed);
+        result.low = src.low.load(std::memory_order_relaxed);
+        result.high = src.high.load(std::memory_order_relaxed);
+        for (size_t i=0; i<result.position.size(); ++i)
+            result.position[i] = src.position[i].load(std::memory_order_relaxed);
+        return result;
+    }
 private:
     templateTheme::Palette componentColours = templateTheme::factoryPalette();
     juce::File associatedThemeFile, themeSettings;
-    static constexpr int stateSchemaVersion = 5;
+    static constexpr int stateSchemaVersion = 9;
+    std::atomic<vortex::levelPins::Packed> levelPins { 0 };
     static constexpr int channelCount = 2;
     static constexpr int maxPhaserStages = 12;
     using LinearSmoother = juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>;
@@ -283,6 +306,22 @@ private:
     std::array<LinearSmoother, 8> chorusVoiceGain {};
     std::array<LinearSmoother, 8> doublerVoiceGain {};
     std::array<LinearSmoother, 4> effectEnabledValues {};
+    struct ExpansionParameters
+    {
+        std::array<std::atomic<float>*, vortex::expansion::controlCount> controls {};
+        std::atomic<float>* enabled = nullptr;
+        std::array<LinearSmoother, vortex::expansion::controlCount> smoothed {};
+        LinearSmoother gain;
+    };
+    struct ExpansionGuideDisplay
+    {
+        std::array<std::atomic<float>, 8> position {};
+        std::atomic<float> low { 0.0f }, high { 1.0f };
+        std::atomic<int> count { 0 };
+    };
+    std::array<ExpansionParameters, vortex::expansion::engineCount> expansionParameters {};
+    std::array<ExpansionGuideDisplay, vortex::expansion::engineCount> expansionGuideDisplay {};
+    vortex::expansion::Bank expansionBank;
     std::array<std::vector<float>, channelCount> chorusDelay, flangerDelay, doublerDelay;
     // Table is built only in prepareToPlay. Linear interpolation differs from
     // the original all-pass coefficient by less than floating-point precision

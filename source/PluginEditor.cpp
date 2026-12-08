@@ -2927,42 +2927,22 @@ void VortexAudioProcessorEditor::ParameterDragLabel::paint(
     graphics.setFont(labelFont);
     if (caption.isEmpty())
     {
-        graphics.drawFittedText("::", getLocalBounds(),
-                                juce::Justification::centred, 1, 0.72f);
+        graphics.drawText("::", getLocalBounds(), juce::Justification::centred, false);
         return;
     }
 
-    // Keep the caption itself centred over its knob.  The drag marker belongs
-    // to this same label component, but sits one measured space outside the
-    // centred caption so it cannot pull the visible control name sideways.
-    // Fit the caption AND its marker as one measured unit. Reserve symmetric
-    // room so the caption remains centred on the knob even in narrow labels.
-    const float fullWidth = juce::GlyphArrangement::getStringWidth(labelFont, caption)
-        + 2.0f * juce::GlyphArrangement::getStringWidth(labelFont, ":: ") + 6.0f;
-    const float fit = juce::jmin(1.0f, static_cast<float>(getWidth()) / fullWidth);
-    if (fit < 1.0f)
-        labelFont = labelFont.withHorizontalScale(labelFont.getHorizontalScale() * fit);
-    graphics.setFont(labelFont);
-    graphics.drawText(caption, getLocalBounds(), getJustificationType(), false);
-    const float captionWidth = juce::GlyphArrangement::getStringWidth(
-        labelFont, caption);
-    const float markerAdvance = juce::GlyphArrangement::getStringWidth(
-        labelFont, "::");
-    const float gap = juce::GlyphArrangement::getStringWidth(labelFont, " ");
-    const float captionLeft = static_cast<float>(getWidth()) * 0.5f
-                            - captionWidth * 0.5f;
-    const float markerX = dragHandleRight
-        ? captionLeft + captionWidth + gap
-        : captionLeft - gap - markerAdvance;
-    // Give the glyphs a little drawing room beyond their typographic advance;
-    // otherwise JUCE can clip the outer colon at small GUI scales.
-    constexpr float markerPadding = 2.0f;
-    const int markerLeft = juce::jlimit(0, juce::jmax(0, getWidth() - 1),
-        juce::roundToInt(markerX - markerPadding));
-    const int markerWidth = juce::jlimit(1, juce::jmax(1, getWidth() - markerLeft),
-        juce::roundToInt(markerAdvance + markerPadding * 2.0f));
-    graphics.drawText("::", markerLeft, 0, markerWidth, getHeight(),
-                      getJustificationType(), false);
+    const float cw=juce::GlyphArrangement::getStringWidth(labelFont, caption);
+    const float mw=juce::GlyphArrangement::getStringWidth(labelFont, "::");
+    const float gap=juce::GlyphArrangement::getStringWidth(labelFont, " ");
+    const float available=static_cast<float>(getWidth());
+    const float minimum=dragHandleRight?1.0f:mw+gap+1.0f;
+    const float maximum=available-cw-(dragHandleRight?mw+gap+1.0f:1.0f);
+    const float left=juce::jlimit(minimum,juce::jmax(minimum,maximum),(available-cw)*.5f);
+    const int x=juce::roundToInt(left);
+    graphics.drawText(caption,x,0,getWidth()-x,getHeight(),juce::Justification::centredLeft,false);
+    const float markerLeft=dragHandleRight?left+cw+gap-1.0f:left-gap-mw-1.0f;
+    const int markerX=juce::jmax(0,juce::roundToInt(markerLeft));
+    graphics.drawText("::",markerX,0,juce::roundToInt(mw+2.0f),getHeight(),juce::Justification::centred,false);
 }
 
 void VortexAudioProcessorEditor::ParameterDragLabel::mouseDrag(
@@ -3034,6 +3014,7 @@ juce::Label* VortexAudioProcessorEditor::LookAndFeel::createSliderTextBox(juce::
         .getWithDefault("mainDialValue", false));
     // One fixed size for every visible main-dial value; no shrink-to-fit.
     label->setFont(juce::Font(juce::FontOptions(isMainDial ? 10.5f : 12.5f)));
+    if (isMainDial) label->setMinimumHorizontalScale(1.0f);
     return label;
 }
 
@@ -3224,7 +3205,9 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
     const auto configuredColour = button.getProperties()
         .getWithDefault("activeColour", juce::var()).toString();
     if (configuredColour.isNotEmpty())
-        activeColour = templateTheme::ink(*this, juce::Colour::fromString(configuredColour));
+        activeColour = static_cast<bool>(button.getProperties().getWithDefault("levelPinLed", false))
+            ? juce::Colour::fromString(configuredColour)
+            : templateTheme::ink(*this, juce::Colour::fromString(configuredColour));
 
     if (shouldDrawButtonAsHighlighted)
         activeColour = activeColour.brighter(0.10f);
@@ -3601,7 +3584,9 @@ public:
             auto bounds = getLocalArea(&component, local).toFloat();
             if (bounds.isEmpty()) return;
             for (auto& t : next)
-                if (t.id == id)
+                // A pinned LEVEL and its mixer counterpart are separate hit areas,
+                // even though they address exactly the same MIDI mapping.
+                if (t.id == id && (! id.endsWith("Level") || t.bounds.intersects(bounds)))
                 {
                     t.bounds = t.bounds.getUnion(bounds);
                     t.circle = false;
@@ -3756,6 +3741,140 @@ void VortexAudioProcessorEditor::setMidiLearnOpen(bool open)
     else processor.cancelMidiLearn();
 }
 
+// Dedicated Pumper graph uses the same envelope function as the audio engine.
+// The editable curve is the base parameter state; the dot is the actual DSP
+// phase and smoothed gain (including sequencer modulation).
+class VortexAudioProcessorEditor::PumperEnvelopeGraph final : public juce::Component,
+                                                              public juce::SettableTooltipClient
+{
+public:
+    explicit PumperEnvelopeGraph(VortexAudioProcessor& p) : processor(p)
+    {
+        setName("Pumper Envelope");
+        setTooltip("ENVELOPE | Drag the three nodes to adjust attack, hold and release. Drag the first node vertically for depth.");
+    }
+    ~PumperEnvelopeGraph() override { finishGesture(); }
+    void paint(juce::Graphics& g) override
+    {
+        const auto& palette=processor.componentPalette();
+        const auto area=getLocalBounds().toFloat();
+        const auto plot=plotBounds();
+        const auto base=readEnvelope();
+        const auto live=processor.getExpansionGuide(8);
+        const bool active=live.count>0;
+        g.setColour(templateTheme::colour(palette,templateTheme::gridBackground));
+        g.fillRoundedRectangle(area,4.0f);
+        g.setColour(templateTheme::colour(palette,templateTheme::gridLine));
+        g.drawRoundedRectangle(area.reduced(.5f),4.0f,1.0f);
+        for(int i=0;i<=8;++i) {const float x=plot.getX()+plot.getWidth()*static_cast<float>(i)/8.0f;g.drawVerticalLine(juce::roundToInt(x),plot.getY(),plot.getBottom());}
+        for(int i=0;i<=2;++i) {const float y=plot.getY()+plot.getHeight()*static_cast<float>(i)/2.0f;g.drawHorizontalLine(juce::roundToInt(y),plot.getX(),plot.getRight());}
+        const auto point=[&](float phase,float gain) {return juce::Point<float>(plot.getX()+plot.getWidth()*phase,plot.getBottom()-plot.getHeight()*gain);};
+        const auto pathFor=[&](const vortex::rhythm::Envelope& env)
+        {
+            juce::Path path;
+            path.startNewSubPath(point(0.0f,1.0f));
+            path.lineTo(point(env.attack,1.0f-env.depth));
+            path.lineTo(point(env.attack+env.hold,1.0f-env.depth));
+            for(int i=1;i<=96;++i) {
+                const float t=static_cast<float>(i)/96.0f;
+                path.lineTo(point(env.attack+env.hold+env.release*t,1.0f-env.depth*(1.0f-vortex::rhythm::curve(t,env.shape))));
+            }
+            path.lineTo(point(1.0f,1.0f));
+            return path;
+        };
+        auto outline=pathFor(base);auto fill=outline;
+        fill.lineTo(point(1.0f,0.0f));fill.lineTo(point(0.0f,0.0f));fill.closeSubPath();
+        const auto accent=templateTheme::colour(palette,templateTheme::effectTop);
+        g.setColour(accent.withAlpha(.24f));g.fillPath(fill);
+        g.setColour(templateTheme::colour(palette,templateTheme::controls));g.strokePath(outline,juce::PathStrokeType(1.5f));
+        const auto nodes=handlePoints(base);
+        g.setColour(templateTheme::colour(palette,templateTheme::active));
+        for(const auto& node:nodes) g.fillEllipse(node.x-3.0f,node.y-3.0f,6.0f,6.0f);
+        if(active)
+        {
+            const vortex::rhythm::Envelope effective{live.position[2],live.position[3],live.position[4],live.position[5],live.position[6]};
+            const auto effectivePath=pathFor(effective);
+            g.setColour(templateTheme::colour(palette,templateTheme::sweepMarkerAlt).withAlpha(.65f));
+            g.strokePath(effectivePath,juce::PathStrokeType(1.0f));
+            const auto marker=point(juce::jlimit(0.0f,1.0f,live.position[1]),juce::jlimit(0.0f,1.0f,live.position[0]));
+            g.drawVerticalLine(juce::roundToInt(marker.x),plot.getY(),plot.getBottom());
+            g.fillEllipse(marker.x-3.5f,marker.y-3.5f,7.0f,7.0f);
+        }
+        g.setFont(juce::FontOptions(9.0f,juce::Font::bold));
+        g.setColour(templateTheme::colour(palette,templateTheme::text));
+        g.drawText("GAIN",4,2,36,11,juce::Justification::centredLeft);
+        g.drawText("CYCLE",getWidth()-40,getHeight()-12,36,10,juce::Justification::centredRight);
+    }
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        if(!event.mods.isLeftButtonDown()) return;
+        finishGesture();
+        const auto nodes=handlePoints(readEnvelope());
+        float closest=15.0f;
+        for(int i=0;i<3;++i)
+        {
+            const float distance=event.position.getDistanceFrom(nodes[static_cast<size_t>(i)]);
+            if(distance<closest) {closest=distance;dragged=i;}
+        }
+        if(dragged<0) return;
+        static constexpr std::array<const char*,3> ids{{"pumAttack","pumHold","pumRelease"}};
+        timeParameter=processor.parameters.getParameter(ids[static_cast<size_t>(dragged)]);
+        if(timeParameter!=nullptr) timeParameter->beginChangeGesture();
+        if(dragged==0) {depthParameter=processor.parameters.getParameter("pumDepth");if(depthParameter!=nullptr) depthParameter->beginChangeGesture();}
+    }
+    void mouseDrag(const juce::MouseEvent& event) override
+    {
+        if(dragged<0 || timeParameter==nullptr) return;
+        const auto plot=plotBounds();
+        const float phase=juce::jlimit(0.0f,1.0f,(event.position.x-plot.getX())/plot.getWidth());
+        const auto env=readEnvelope();
+        // Preserve the other two durations. If their sum is already over one
+        // cycle, the normalised display still reflects the actual DSP curve.
+        const float start=dragged==0?0.0f:dragged==1?env.attack:env.attack+env.hold;
+        const float wanted=juce::jlimit(0.0f,1.0f,phase-start);
+        const auto raw=readValues();
+        const float other=(raw[2]+raw[3]+raw[4]-raw[static_cast<size_t>(dragged+2)])*.01f;
+        const float duration=(wanted+other<=1.0f)?wanted: (wanted>=.999f?1.0f:juce::jmin(1.0f,wanted*other/(1.0f-wanted)));
+        timeParameter->setValueNotifyingHost(timeParameter->convertTo0to1(duration*100.0f));
+        if(depthParameter!=nullptr)
+        {
+            const float depth=juce::jlimit(0.0f,100.0f,100.0f*(event.position.y-plot.getY())/plot.getHeight());
+            depthParameter->setValueNotifyingHost(depthParameter->convertTo0to1(depth));
+        }
+        repaint();
+    }
+    void mouseUp(const juce::MouseEvent&) override { finishGesture(); }
+private:
+    VortexAudioProcessor& processor;
+    int dragged=-1;
+    juce::RangedAudioParameter* timeParameter=nullptr;
+    juce::RangedAudioParameter* depthParameter=nullptr;
+    void finishGesture()
+    {
+        if(timeParameter!=nullptr) timeParameter->endChangeGesture();
+        if(depthParameter!=nullptr) depthParameter->endChangeGesture();
+        timeParameter=nullptr;depthParameter=nullptr;dragged=-1;
+    }
+    juce::Rectangle<float> plotBounds() const {return getLocalBounds().toFloat().reduced(9.0f,13.0f);}
+    vortex::rhythm::Values readValues() const
+    {
+        vortex::rhythm::Values values{};
+        const auto& def=vortex::expansion::engines[8];
+        for(size_t i=0;i<values.size();++i) {
+            const auto* raw=processor.parameters.getRawParameterValue(def.controls[i].id);
+            values[i]=raw!=nullptr?raw->load(std::memory_order_relaxed):def.controls[i].initial;
+        }
+        return values;
+    }
+    vortex::rhythm::Envelope readEnvelope() const {return vortex::rhythm::envelope(readValues());}
+    std::array<juce::Point<float>,3> handlePoints(const vortex::rhythm::Envelope& e) const
+    {
+        const auto plot=plotBounds();
+        const auto at=[&](float x,float gain){return juce::Point<float>(plot.getX()+x*plot.getWidth(),plot.getBottom()-gain*plot.getHeight());};
+        return {{at(e.attack,1.0f-e.depth),at(e.attack+e.hold,1.0f-e.depth),at(e.attack+e.hold+e.release,1.0f)}};
+    }
+};
+
 VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     : AudioProcessorEditor(&p), processor(p)
 {
@@ -3794,7 +3913,7 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     content.addMouseListener(this, true);
     content.setInterceptsMouseClicks(false, true);
 
-    versionLabel.setText("v1.28.0", juce::dontSendNotification);
+    versionLabel.setText("v1.30.3", juce::dontSendNotification);
     versionLabel.setJustificationType(juce::Justification::centred);
     versionLabel.setColour(juce::Label::textColourId, knobIndicatorColour);
     versionLabel.setFont(juce::Font(juce::FontOptions(8.5f,
@@ -3814,9 +3933,9 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
       "flangerPhase", "flangerOffset", "flangerShape", "flangerTone",
       "chorusLfoShape", "phaserLfoShape" };
     static constexpr std::array<const char*, 26> effectCaptions
-    { "RATE", "DEPTH", "PRE DLY", "VOICES", "FEEDBK", "WIDTH",
-      "RATE", "DEPTH", "STAGES", "RATE", "DEPTH", "FEEDBK",
-      "TIGHT", "DETUNE", "SPREAD", "RATE", "DEPTH", "TIMING",
+    { "RATE", "DEPTH", "PRE", "VOICES", "FDBK", "WIDTH",
+      "RATE", "DEPTH", "STAGES", "RATE", "DEPTH", "FDBK",
+      "TIGHT", "DETUNE", "SPRD", "RATE", "DEPTH", "TIMING",
       "VOICES", "FREQ", "PHASE", "OFFSET", "WAVE", "TONE",
       "WAVE", "WAVE" };
     static constexpr std::array<const char*, 26> effectHelp
@@ -3851,6 +3970,11 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     for (size_t i = 0; i < effectDials.size(); ++i)
     {
         effectDials[i] = addDial(effectIds[i], effectCaptions[i], effectHelp[i]);
+        const juce::String caption(effectCaptions[i]);
+        const auto fullName=caption=="PRE" ? juce::String("PRE DELAY") : caption=="FDBK" ? juce::String("FEEDBACK") : caption=="SPRD" ? juce::String("SPREAD") : caption=="TIGHT" ? juce::String("TIGHTNESS") : caption=="FREQ" ? juce::String("FREQUENCY") : caption;
+        effectDials[i]->fullCaption=fullName;
+        effectDials[i]->label.setTooltip(fullName + " | " + effectHelp[i]);
+        effectDials[i]->slider.setTooltip(fullName + " | " + effectHelp[i]);
         // All effect knobs have the same label and readout font sizes.
         // Compact unit spelling avoids text overlap in narrow rows.
         effectDials[i]->slider.setTextBoxStyle(
@@ -3863,7 +3987,7 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     static constexpr std::array<const char*, 2> phaserExtraIds
         { "phaserFeedback", "phaserStereo" };
     static constexpr std::array<const char*, 2> phaserExtraLabels
-        { "FEEDBK", "SPREAD" };
+        { "FDBK", "SPRD" };
     static constexpr std::array<const char*, 2> phaserExtraHelp
         { "Phaser feedback, -90% to +90%. Negative reverses polarity.",
           "Phaser L/R phase difference, 0-180 deg. The left LFO stays fixed." };
@@ -3871,6 +3995,10 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     {
         phaserDetailDials[i] = addDial(
             phaserExtraIds[i], phaserExtraLabels[i], phaserExtraHelp[i]);
+        const juce::String fullName(i==0 ? "FEEDBACK" : "SPREAD");
+        phaserDetailDials[i]->fullCaption=fullName;
+        phaserDetailDials[i]->label.setTooltip(fullName + " | " + phaserExtraHelp[i]);
+        phaserDetailDials[i]->slider.setTooltip(fullName + " | " + phaserExtraHelp[i]);
         phaserDetailDials[i]->slider.setTextBoxStyle(
             juce::Slider::TextBoxBelow, false, 54, 16);
     }
@@ -3911,6 +4039,101 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
         guide.setInterceptsMouseClicks(true, false);
         content.addAndMakeVisible(guide);
     }
+    for (size_t e=0; e<expansionDials.size(); ++e)
+    {
+        const auto& engine = vortex::expansion::engines[e];
+        for (size_t c=0; c<engine.controls.size(); ++c)
+        {
+            const auto& control=engine.controls[c];
+            auto* dial=addDial(control.id, control.caption, control.help);
+            dial->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 54, 16);
+            const auto fullName=juce::String(control.name).fromFirstOccurrenceOf(juce::String(engine.name) + " ", false, false).toUpperCase();
+            const auto tooltip=fullName + " | " + control.help;
+            dial->fullCaption=fullName;
+            // Match the fixed 10.5 px readout font; strip unnecessary trailing decimal zeroes.
+            const int decimals=control.step>=1.0f?0:control.step>=0.1f?1:2;
+            // Choice parameters retain JUCE's exact named value conversion,
+            // including typed entry, while numeric knobs use compact decimals.
+            if (!vortex::expansion::isWaveControl(static_cast<int>(e), static_cast<int>(c))
+                && !vortex::expansion::isRhythmRate(static_cast<int>(e),static_cast<int>(c)))
+                dial->slider.textFromValueFunction=[decimals](double value)
+                {
+                    auto text=juce::String(value, decimals);
+                    if (decimals>0) text=text.trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+                    return text;
+                };
+            if(e==7 && c==2)
+            {
+                dial->slider.textFromValueFunction=[](double value) {return value<0.5?juce::String("Freeze"):juce::String(juce::roundToInt(value));};
+                dial->slider.valueFromTextFunction=[](const juce::String& text) {return text.trim().equalsIgnoreCase("Freeze")?0.0:text.getDoubleValue();};
+            }
+            dial->label.setTooltip(tooltip);
+            dial->slider.setTooltip(tooltip);
+            if(c==engine.controls.size()-1)
+            {
+                static constexpr std::array<const char*,9> mixCaptions {{"ENS","ROT","TREM","PAN","VIB","DIM","RING","STUT","PUMP"}};
+                dial->label.setText(mixCaptions[e],juce::dontSendNotification);
+                dial->fullCaption=juce::String(engine.name).toUpperCase()+" LEVEL";
+                const auto levelHelp=dial->fullCaption+" | "+control.help;
+                dial->label.setTooltip(levelHelp);
+                dial->slider.setTooltip(levelHelp);
+                dial->label.setUnassignedColour(effectHeaderColours[e%4]);
+                dial->slider.setDoubleClickReturnValue(true,100.0);
+            }
+            expansionDials[e][c]=dial;
+        }
+        auto& button=expansionPower[e];
+        button.setName(engine.powerName);
+        button.setButtonText({});
+        button.setClickingTogglesState(true);
+        button.getProperties().set("statusLedOnly", true);
+        button.getProperties().set("activeColour", juce::Colour(0xffffb64e).toString());
+        button.getProperties().set("midiLearnId", juce::String(engine.powerId));
+        button.setTooltip("Switch " + juce::String(engine.name) + " modulation on or off.");
+        content.addAndMakeVisible(button);
+        expansionPowerAttachments[e]=std::make_unique<ButtonAttachment>(processor.parameters, engine.powerId, button);
+        static constexpr std::array<const char*,9> expansionGuideHelp {{
+            "Delay range (0-130 ms), with a marker for each active ensemble voice.",
+            "Current bass and treble rotor positions and modulation range.",
+            "Left and right full-band or treble gain and modulation range.",
+            "Actual pan positions of the two stereo sources.",
+            "Left and right pitch-delay positions on a 0-40 ms scale.",
+            "Four complementary delay positions on a 0-80 ms scale.",
+            "Current bipolar modulation gain for each channel.",
+            "Current slice playback position and repeat activity.",
+            "Current envelope gain and range. The graph shows the full cycle."
+        }};
+        auto& guide=expansionGuideHotspots[e];
+        guide.setName(juce::String(engine.name) + " Guide");
+        guide.setTooltip(expansionGuideHelp[e]);
+        guide.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+        guide.setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
+        guide.setInterceptsMouseClicks(true,false);
+        content.addAndMakeVisible(guide);
+    }
+    pumperGraph=std::make_unique<PumperEnvelopeGraph>(processor);
+    content.addAndMakeVisible(*pumperGraph);
+    effectPageHeading.setText("FX", juce::dontSendNotification);
+    dca::compactRadio::configureHeading(effectPageHeading);
+    effectPageHeading.setJustificationType(juce::Justification::centred);
+    effectPageHeading.setTooltip("FX | Select the visible effect page. All enabled effects remain active.");
+    content.addAndMakeVisible(effectPageHeading);
+    for (size_t i=0; i<effectPageButtons.size(); ++i)
+    {
+        auto& button=effectPageButtons[i];
+        const int page=static_cast<int>(i);
+        const auto number=juce::String(page+1);
+        button.setName("FX Page " + number);
+        button.setButtonText(number);
+        dca::compactRadio::configure(button);
+        button.setClickingTogglesState(false);
+        button.setEnabled(page<effectPageCount);
+        button.setToggleState(page==effectPage,juce::dontSendNotification);
+        button.setTooltip(page<effectPageCount ? "FX | Show effect page " + number + ". All enabled effects remain active."
+                                             : juce::String("FX | Reserved for future effect engines."));
+        button.onClick=[this,page] { setEffectPage(page); };
+        content.addAndMakeVisible(button);
+    }
     mixDial = addDial("mix", "MIX",
         "Blend the dry sound with the enabled effects in parallel.");
     mixDial->slider.setCentreDetent(50.0, 2.0);
@@ -3919,34 +4142,27 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
         "Adjust final output level. 0 dB has a centre detent.");
     outputDial->slider.setCentreDetent(0.0, 0.6);
     outputDial->slider.setDoubleClickReturnValue(true, 0.0);
-    // Compact, Theme-sized controls between the logo and preset selector.
-    // The parameter IDs are also sequencer targets; the knob is editable
-    // while its engine is bypassed.
+    // Central mixer reuses the existing level parameters and attachments.
     static constexpr std::array<const char*, 4> levelIds {
         "chorusLevel", "phaserLevel", "doublerLevel", "flangerLevel" };
     static constexpr std::array<const char*, 4> levelNames {
         "CHORUS", "PHASER", "DOUBLER", "FLANGER" };
+    static constexpr std::array<const char*, 4> levelCaptions {
+        "CHOR", "PHAS", "DOUB", "FLNG" };
     for (size_t i = 0; i < effectLevelDials.size(); ++i)
     {
-        const auto description = "Set the " + juce::String(levelNames[i])
-            + " wet level, 0-200% (100% = unity). Master MIX is unchanged.";
-        effectLevelDials[i] = addDial(levelIds[i], levelNames[i],
-                                       description.toRawUTF8());
-        auto* dial = effectLevelDials[i];
+        const auto description = juce::String("Independent wet level, 0-200% (100% = unity). Master MIX is unchanged.");
+        auto* dial = addDial(levelIds[i], levelCaptions[i], description.toRawUTF8());
+        effectLevelDials[i] = dial;
+        dial->fullCaption=juce::String(levelNames[i])+" LEVEL";
         dial->label.setUnassignedColour(effectHeaderColours[i]);
-        dial->label.setJustificationType(juce::Justification::centred);
-        dial->slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        dial->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 54, 16);
         dial->slider.setDoubleClickReturnValue(true, 100.0);
-        const auto originalChange = dial->slider.onValueChange;
-        dial->slider.onValueChange = [dial, originalChange]
-        {
-            if (originalChange != nullptr) originalChange();
-            dial->slider.setTooltip(dial->label.getText()
-                + " LEVEL: " + juce::String(dial->slider.getValue(), 1)
-                + "% (100% = unity)");
-        };
-        dial->slider.onValueChange();
+        const auto tooltip=dial->fullCaption+" | "+description;
+        dial->label.setTooltip(tooltip);
+        dial->slider.setTooltip(tooltip);
     }
+    createLevelPins();
     themeDial = addDial("", "THEME",
         "0%: vortex image; 50%: neutral surround; 100%: solid theme colour.", false);
     themeDial->label.setJustificationType(juce::Justification::centred);
@@ -4190,18 +4406,18 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     randomButton.getProperties().set(
         "activeColour", knobIndicatorColour.toString());
     randomButton.setTooltip(
-        "Randomise all four effects; preserve the sequencer, Mix and Power");
+        "Randomise the effects on the current page; preserve the sequencer, Mix and Power");
     randomButton.onClick = [this] { randomiseEffectParameters(); };
     content.addAndMakeVisible(randomButton);
 
     information.setText(
-        "VORTEX v1.28.0 | Chorus  |  Doubler  |  Phaser  |  Flanger\nMIDI Learn, sequencer colour lock and compact GUI zoom.",
+        "VORTEX v1.30.3 | 13 modulation engines\nSelect an FX page beside the logo; all enabled engines remain active.",
         juce::dontSendNotification);
     information.setColour(juce::Label::textColourId,
                           juce::Colours::lightgrey);
     information.setJustificationType(juce::Justification::centredLeft);
     information.setFont(juce::FontOptions(11.5f));
-    information.setMinimumHorizontalScale(0.82f);
+    information.setMinimumHorizontalScale(1.0f);
     content.addAndMakeVisible(information);
 
     sequencerPanel = std::make_unique<SequencerPanel>(
@@ -4357,7 +4573,7 @@ void VortexAudioProcessorEditor::mouseEnter(const juce::MouseEvent& event)
             || isWithin(event.eventComponent, dial->label))
         {
             information.setText(
-                dial->label.getText() + "\n" + dial->help,
+                (dial->fullCaption.isNotEmpty() ? dial->fullCaption + " | " : dial->label.getText() + "\n") + dial->help,
                 juce::dontSendNotification);
             return;
         }
@@ -4440,7 +4656,7 @@ VortexAudioProcessorEditor::Dial* VortexAudioProcessorEditor::addDial(
     pointer->slider.onValueChange = [this, pointer]
     {
         information.setText(
-            pointer->label.getText() + "\n" + pointer->help,
+            (pointer->fullCaption.isNotEmpty() ? pointer->fullCaption + " | " : pointer->label.getText() + "\n") + pointer->help,
             juce::dontSendNotification);
     };
     dials.push_back(std::move(dial));
@@ -4456,7 +4672,7 @@ bool VortexAudioProcessorEditor::restoreDialFromSavedState(Dial& dial)
         return false;
     dial.slider.setValue(*saved, juce::sendNotificationSync);
     information.setText(
-        "RESTORED: " + dial.label.getText() + " = "
+        "RESTORED: " + (dial.fullCaption.isNotEmpty() ? dial.fullCaption : dial.label.getText()) + " = "
             + dial.slider.getTextFromValue(dial.slider.getValue())
             + "\nReturned to the value stored in the current saved state.",
         juce::dontSendNotification);
@@ -4562,24 +4778,150 @@ void VortexAudioProcessorEditor::setPresetBrowserOpen(bool shouldOpen)
     updatePresetBrowserVisibility();
 }
 
+void VortexAudioProcessorEditor::setEffectPage(int page)
+{
+    if (page<0 || page>=effectPageCount) return;
+    effectPage=page;
+    for (size_t i=0; i<effectPageButtons.size(); ++i)
+        effectPageButtons[i].setToggleState(static_cast<int>(i)==effectPage,juce::dontSendNotification);
+    juce::String pageHelp;
+    if (effectPage==0) pageHelp="CHORUS | PHASER | DOUBLER | FLANGER";
+    else
+        for (int e=(effectPage-1)*4; e<juce::jmin(effectPage*4,vortex::expansion::engineCount); ++e)
+        {
+            if (pageHelp.isNotEmpty()) pageHelp += " | ";
+            pageHelp += juce::String(vortex::expansion::engines[static_cast<size_t>(e)].name).toUpperCase();
+        }
+    if(effectPage==3) pageHelp += " | FX MIX";
+    information.setText("FX PAGE " + juce::String(effectPage+1) + " / " + juce::String(effectPageCount) + " | " + pageHelp
+        + "\nAll enabled engines continue to process on every page.",juce::dontSendNotification);
+    updatePresetBrowserVisibility();
+    if (midiLearnOverlay != nullptr && midiLearnOverlay->isVisible()) midiLearnOverlay->refresh();
+}
+
+VortexAudioProcessorEditor::Dial* VortexAudioProcessorEditor::getMixLevelDial(int index) const
+{
+    if (index < 0 || index >= vortex::levelPins::count) return nullptr;
+    return index < 4 ? effectLevelDials[static_cast<size_t>(index)]
+                     : expansionDials[static_cast<size_t>(index - 4)].back();
+}
+
+void VortexAudioProcessorEditor::createLevelPins()
+{
+    for (int index = 0; index < vortex::levelPins::count; ++index)
+    {
+        const auto i = static_cast<size_t>(index);
+        auto* original = getMixLevelDial(index);
+        original->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 42, 16);
+        auto* copy = addDial(original->parameterId.toRawUTF8(),
+            original->label.getText().toRawUTF8(), original->help.toRawUTF8());
+        pinnedLevelDials[i] = copy;
+        copy->fullCaption = original->fullCaption;
+        copy->label.setUnassignedColour(effectHeaderColours[i < 4 ? i : (i - 4) % 4]);
+        copy->slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        copy->slider.setDoubleClickReturnValue(true, 100.0);
+        copy->label.setTooltip(original->label.getTooltip());
+        copy->slider.setTooltip(original->slider.getTooltip());
+        copy->slider.setVisible(false);
+        copy->label.setVisible(false);
+
+        auto& led = levelPinButtons[i];
+        led.setName(original->fullCaption + " PIN");
+        led.setButtonText({});
+        led.setClickingTogglesState(false);
+        led.getProperties().set("statusLedOnly", true);
+        led.getProperties().set("levelPinLed", true);
+        led.getProperties().set("activeColour", juce::Colour(0xff61d883).toString());
+        led.setTooltip("Pin this level to the toolbar, or remove it. Up to five pins are saved with each preset.");
+        led.onClick = [this, index]
+        {
+            const auto before = processor.getLevelPins();
+            const auto after = vortex::levelPins::toggle(before, index);
+            if (before == after)
+            {
+                information.setText("FX MIX | Five levels already pinned. Unpin one before adding another.",
+                    juce::dontSendNotification);
+                return;
+            }
+            processor.setLevelPins(after);
+            refreshLevelPins();
+            const auto layout = vortex::levelPins::decode(after);
+            const bool pinned = std::find(layout.begin(), layout.end(), index) != layout.end();
+            information.setText(getMixLevelDial(index)->fullCaption +
+                (pinned ? " | Pinned to toolbar." : " | Removed from toolbar."), juce::dontSendNotification);
+        };
+        content.addChildComponent(led);
+    }
+}
+
+void VortexAudioProcessorEditor::layoutLevelPins()
+{
+    const auto layout = vortex::levelPins::decode(displayedLevelPins);
+    for (int slot = 0; slot < vortex::levelPins::limit; ++slot)
+    {
+        const auto index = layout[static_cast<size_t>(slot)];
+        if (index < 0) break;
+        auto* dial = pinnedLevelDials[static_cast<size_t>(index)];
+        const int centre = 324 + 63 * slot;
+        dial->label.setBounds(centre - 31, 2, 62, 12);
+        dial->slider.setBounds(centre - 20, 15, 40, 34);
+    }
+}
+
+void VortexAudioProcessorEditor::refreshLevelPins()
+{
+    displayedLevelPins = processor.getLevelPins();
+    const auto layout = vortex::levelPins::decode(displayedLevelPins);
+    for (int index = 0; index < vortex::levelPins::count; ++index)
+    {
+        const auto i = static_cast<size_t>(index);
+        const bool pinned = std::find(layout.begin(), layout.end(), index) != layout.end();
+        auto* copy = pinnedLevelDials[i];
+        copy->label.setVisible(pinned);
+        copy->slider.setVisible(pinned);
+        levelPinButtons[i].setToggleState(pinned, juce::dontSendNotification);
+        levelPinButtons[i].setVisible(!presetBrowserOpen && effectPage == 3);
+    }
+    layoutLevelPins();
+    if (midiLearnOverlay != nullptr && midiLearnOverlay->isVisible()) midiLearnOverlay->refresh();
+}
+
 void VortexAudioProcessorEditor::updatePresetBrowserVisibility()
 {
     for (const auto& dial : dials)
     {
+        if (std::find(pinnedLevelDials.begin(), pinnedLevelDials.end(), dial.get()) != pinnedLevelDials.end())
+            continue; // Managed by refreshLevelPins(), independently of the page.
         const bool isEffectLevel =
             std::find(effectLevelDials.begin(), effectLevelDials.end(), dial.get())
                 != effectLevelDials.end();
-        const bool visible = isEffectLevel || (dial.get() == themeDial
-            ? ! presetBrowserOpen
-            : (dial.get() == browserMixDial
-                ? presetBrowserOpen : ! presetBrowserOpen));
+        const bool visible = isEffectLevel ? (!presetBrowserOpen && effectPage==3)
+            : (dial.get() == themeDial ? !presetBrowserOpen
+                : (dial.get() == browserMixDial ? presetBrowserOpen : !presetBrowserOpen));
         dial->slider.setVisible(visible);
         dial->label.setVisible(visible);
     }
-    for (auto& button : effectEnabledButtons)
-        button.setVisible(! presetBrowserOpen);
-    for (auto& guide : sweepGuideHotspots)
-        guide.setVisible(! presetBrowserOpen);
+    const bool original = !presetBrowserOpen && effectPage == 0;
+    for (auto* dial : effectDials) { dial->slider.setVisible(original); dial->label.setVisible(original); }
+    for (auto* dial : phaserDetailDials) { dial->slider.setVisible(original); dial->label.setVisible(original); }
+    for (auto& button : effectEnabledButtons) button.setVisible(original);
+    for (auto& guide : sweepGuideHotspots) guide.setVisible(original);
+    for (size_t e=0; e<expansionDials.size(); ++e)
+    {
+        const bool visible=!presetBrowserOpen && effectPage == 1 + static_cast<int>(e / 4);
+        for (size_t c=0;c<expansionDials[e].size();++c)
+        {
+            auto* dial=expansionDials[e][c];
+            const bool show=c==expansionDials[e].size()-1 ? (!presetBrowserOpen && effectPage==3) : visible;
+            dial->slider.setVisible(show); dial->label.setVisible(show);
+        }
+        expansionPower[e].setVisible(visible);
+        expansionGuideHotspots[e].setVisible(visible);
+    }
+    refreshLevelPins();
+    if(pumperGraph!=nullptr) pumperGraph->setVisible(!presetBrowserOpen && effectPage==3);
+    effectPageHeading.setVisible(!presetBrowserOpen);
+    for (auto& button : effectPageButtons) button.setVisible(!presetBrowserOpen);
     information.setVisible(! presetBrowserOpen);
     if (presetBrowserOpen) setMidiLearnOpen(false);
     midiLearnButton.setVisible(! presetBrowserOpen);
@@ -4741,6 +5083,12 @@ void VortexAudioProcessorEditor::updateEffectBypassAppearance()
             changed = true;
         }
     }
+    for (size_t e=0; e<expansionPanelEnabled.size(); ++e)
+    {
+        const auto* raw=processor.parameters.getRawParameterValue(vortex::expansion::engines[e].powerId);
+        const bool enabled=raw != nullptr && raw->load() >= 0.5f;
+        if (enabled != expansionPanelEnabled[e]) { expansionPanelEnabled[e]=enabled; changed=true; }
+    }
     if (! changed)
         return;
 
@@ -4783,6 +5131,14 @@ void VortexAudioProcessorEditor::updateEffectBypassAppearance()
     setDialAppearance(effectLevelDials[2], effectPanelEnabled[3]);
     setDialAppearance(effectLevelDials[3], effectPanelEnabled[2]);
 
+    for (size_t e=0; e<expansionDials.size(); ++e)
+        for (auto* dial : expansionDials[e]) setDialAppearance(dial, expansionPanelEnabled[e]);
+    for (int i = 0; i < vortex::levelPins::count; ++i)
+    {
+        auto* original = getMixLevelDial(i);
+        auto* copy = pinnedLevelDials[static_cast<size_t>(i)];
+        setDialAppearance(copy, !static_cast<bool>(original->slider.getProperties().getWithDefault("effectBypassed", false)));
+    }
     repaint(); // Update the matching header guides immediately.
 }
 
@@ -4830,6 +5186,36 @@ void VortexAudioProcessorEditor::randomiseEffectParameters()
         setParameterActualValue(processor.parameters.getParameter(id),
                                 low + random.nextFloat() * (high - low));
     };
+    if (effectPage != 0)
+    {
+        const int first=(effectPage-1)*4;
+        for (int e=first; e<juce::jmin(first+4,vortex::expansion::engineCount); ++e)
+        {
+            const auto& engine=vortex::expansion::engines[static_cast<size_t>(e)];
+            for (int c=0; c<vortex::expansion::controlCount-1; ++c)
+            {
+                const auto& control=engine.controls[static_cast<size_t>(c)];
+                if (vortex::expansion::isRhythmRate(e,c))
+                {
+                    const float choice=static_cast<float>(random.nextInt(vortex::rhythm::rateCount(e==8)));
+                    randomParam(control.id,choice,choice);
+                    continue;
+                }
+                if (vortex::expansion::isWaveControl(e,c))
+                {
+                    setParameterActualValue(processor.parameters.getParameter(control.id),static_cast<float>(random.nextInt(8)));
+                    continue;
+                }
+                if(e==7 && c==2) {setParameterActualValue(processor.parameters.getParameter(control.id),static_cast<float>(1+random.nextInt(8)));continue;}
+                const float span=control.hi-control.lo;
+                // Concentrate random variations around the designed starting values.
+                randomParam(control.id,juce::jmax(control.lo,control.initial-.3f*span),
+                    juce::jmin(control.hi,control.initial+.3f*span));
+            }
+        }
+        information.setText("RANDOMISE | Current effect page changed.\nSequencer, Power, levels, Mix and Output preserved.",juce::dontSendNotification);
+        return;
+    }
     randomParam("chorusRate", 0.15f, 2.5f);
     randomParam("chorusDepth", 3.0f, 20.0f);
     randomParam("chorusFeedback", 0.0f, 75.0f);
@@ -5651,6 +6037,7 @@ void VortexAudioProcessorEditor::loadPresetFile(const juce::File& file)
         lockedMixValue = mixToPreserve;
     }
 
+    refreshLevelPins();
     currentPresetFile = file;
     selectedPresetFolder = file.getParentDirectory();
     if (presetBrowserOpen)
@@ -5858,7 +6245,7 @@ void VortexAudioProcessorEditor::paint(juce::Graphics& g)
         g.setColour(templateTheme::ink(*this, knobTrackColour));
         g.drawLine(288.0f, 70.0f, 288.0f, 250.0f, 1.0f);
     }
-    else
+    else if (effectPage == 0)
     {
         // All four panels keep the exact v0.1.13 size and knob positions.
         drawControlPanel(18.0f, 62.0f, 407.0f, 82.0f);
@@ -5953,6 +6340,46 @@ void VortexAudioProcessorEditor::paint(juce::Graphics& g)
                        effectPanelEnabled[2], 565.0f, 155.5f, 252.0f, 0.0f, 18.0f, 0);
     }
 
+    if (!presetBrowserOpen && effectPage != 0)
+    {
+        drawControlPanel(842.0f, 62.0f, 66.0f, 170.0f);
+        for (int slot=0; slot<4; ++slot)
+        {
+            const int e=(effectPage-1)*4+slot;
+            if (e >= vortex::expansion::engineCount) continue;
+            const float x=slot%2==0?18.0f:429.0f, y=slot<2?62.0f:148.0f;
+            if(e==8) drawControlPanel(x,y,407.0f,170.0f);
+            else drawControlPanel(x,y,slot%2==0?407.0f:409.0f,82.0f);
+            g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+            g.setColour(templateTheme::ink(*this,effectHeaderColours[static_cast<size_t>(slot)]));
+            g.drawText(juce::String(vortex::expansion::engines[static_cast<size_t>(e)].name).toUpperCase(),
+                juce::roundToInt(x)+31,juce::roundToInt(y)+1,104,13,juce::Justification::centredLeft);
+            const float bx=x+137.0f, by=y+7.5f, bw=250.0f;
+            const auto display=processor.getExpansionGuide(e);
+            g.setColour(templateTheme::ink(*this,juce::Colour(0xff3c4650)));
+            g.drawLine(bx,by,bx+bw,by,3.0f);
+            if (display.count>0)
+            {
+                g.setColour(templateTheme::ink(*this,juce::Colour(0xffc63b3b)));
+                g.drawLine(bx+bw*juce::jlimit(0.0f,1.0f,display.low),by,bx+bw*juce::jlimit(0.0f,1.0f,display.high),by,4.0f);
+                for(int i=0;i<juce::jlimit(0,8,display.count);++i)
+                {
+                    const float px=bx+bw*juce::jlimit(0.0f,1.0f,display.position[static_cast<size_t>(i)]);
+                    const float py=by+(i%2==0?-1.6f:1.6f);
+                    g.setColour(templateTheme::ink(*this,juce::Colour(i%2==0?0xffff8e76:0xfff4d577)));
+                    g.fillEllipse(px-2.6f,py-2.6f,5.2f,5.2f);
+                }
+            }
+        }
+        if(effectPage==3)
+        {
+            drawControlPanel(429.0f,62.0f,409.0f,170.0f);
+            g.setFont(juce::FontOptions(10.0f,juce::Font::bold));
+            g.setColour(templateTheme::ink(*this,knobLabelColour));
+            g.drawText("FX MIX",440,63,387,13,juce::Justification::centred);
+        }
+    }
+
     const juce::Rectangle<float> typeStrip(
         18.0f, 53.0f, static_cast<float>(designWidth - 36), 7.0f);
     // The strip uses a uniform colour, fully opaque at THEME's midpoint.
@@ -6009,10 +6436,25 @@ void VortexAudioProcessorEditor::resized()
     {
         if (dial == nullptr) return;
         constexpr int width = 55;
-        dial->label.setBounds(centreX - width / 2, labelY, width, 12);
+        constexpr int captionWidth = 58;
+        dial->label.setBounds(centreX - captionWidth / 2, labelY, captionWidth, 12);
         dial->slider.setBounds(centreX - width / 2, labelY + 12, width, 48);
         dial->label.setFont(juce::Font(juce::FontOptions(
             10.5f, juce::Font::bold)));
+        const auto font=dial->label.getFont();
+        const auto caption=dial->label.getText();
+        const float available=static_cast<float>(captionWidth)-juce::GlyphArrangement::getStringWidth(font,":: ")-3.0f;
+        if (juce::GlyphArrangement::getStringWidth(font,caption)>available)
+        {
+            static const std::array<std::pair<const char*,const char*>,14> shortNames {{
+                {"VOICES","VOIC"},{"STAGES","STGS"},{"DETUNE","DET"},{"TIMING","TIME"},
+                {"OFFSET","OFFS"},{"STEREO","STER"},{"CENTRE","CTR"},{"SPREAD","SPRD"},
+                {"ACCEL","ACCL"},{"WIDTH","WID"},{"DEPTH","DEP"},{"PHASE","PHS"},
+                {"TIGHT","TGHT"},{"DELAY","DLY"}
+            }};
+            for (const auto& entry:shortNames)
+                if (caption==entry.first) {dial->label.setText(entry.second,juce::dontSendNotification);break;}
+        }
     };
     // Shared layout: RATE, DEPTH, FEEDBK; stereo in slot 4,
     // VOICES/STAGES in slot 5, WAVE last. Only positions change.
@@ -6052,6 +6494,32 @@ void VortexAudioProcessorEditor::resized()
     sweepGuideHotspots[1].setBounds(565, 61, 252, 17);
     sweepGuideHotspots[2].setBounds(155, 147, 250, 17);
     sweepGuideHotspots[3].setBounds(565, 147, 252, 17);
+    for (size_t e=0; e<expansionDials.size(); ++e)
+    {
+        const int slot=static_cast<int>(e % 4);
+        const int x=slot%2==0?18:429, y=slot<2?62:148;
+        expansionPower[e].setBounds(x+3,y+3,17,17);
+        expansionGuideHotspots[e].setBounds(x+137,y-1,250,17);
+        // Six non-level controls, centred evenly across each standard-width panel.
+        for (size_t c=0; c+1<expansionDials[e].size(); ++c)
+            placeEffectDial(expansionDials[e][c],x+36+67*static_cast<int>(c),e==8?168:y+20);
+    }
+    if(pumperGraph!=nullptr) pumperGraph->setBounds(29,82,385,78);
+    // Reserve a small non-overlapping LED hit area on the left of each knob.
+    const auto placeMixDial=[&](Dial* dial,int index)
+    {
+        const int centre=index<7?457+56*index:485+56*(index-7);
+        const int y = index<7?82:168;
+        placeEffectDial(dial,centre+7,y);
+        dial->label.setBounds(centre-20,y,54,12);
+        dial->slider.setBounds(centre-14,y+12,42,48);
+        levelPinButtons[static_cast<size_t>(index)].setBounds(centre-25,y+21,14,14);
+    };
+    for(size_t i=0;i<effectLevelDials.size();++i)
+        placeMixDial(effectLevelDials[i],static_cast<int>(i));
+    for(size_t e=0;e<expansionDials.size();++e)
+        placeMixDial(expansionDials[e].back(),4+static_cast<int>(e));
+    layoutLevelPins();
     // SVG viewBox is 615:158, so at 43 px tall its visible width is 167 px.
     logoHotspot.setBounds(22, 5, 170, 43);
     placeDial(mixDial, 845, 67);
@@ -6066,18 +6534,6 @@ void VortexAudioProcessorEditor::resized()
                                    presetBrowserButton.getY(),
                                    presetBrowserButton.getWidth(),
                                    presetBrowserButton.getHeight());
-    // Exactly the same 58 px label and 30 x 30 knob geometry as THEME.
-    for (size_t i = 0; i < effectLevelDials.size(); ++i)
-    {
-        if (auto* dial = effectLevelDials[i])
-        {
-            const int x = 324 + 75 * static_cast<int>(i);
-            // Seventy-four pixels fit the caption and the two-colon drag
-            // handle without overlapping the adjacent 75-px-spaced labels.
-            dial->label.setBounds(x - 22, 2, 74, 12);
-            dial->slider.setBounds(x, 16, 30, 30);
-        }
-    }
     if (themeDial != nullptr)
     {
         themeDial->label.setBounds(designWidth - 118, 2, 58, 12);
@@ -6099,7 +6555,14 @@ void VortexAudioProcessorEditor::resized()
     presetSaveAsButton.setBounds(870, 130, 26, 26);
     presetOpenFolderButton.setBounds(870, 175, 26, 26);
 
-    information.setBounds(25, 236, 670, 28);
+    information.setBounds(25, 236, 767, 28);
+    // FX selector remains beside the logo; all level controls are now on page 4.
+    // Shared Template geometry: 10px LED, 9px option font, 10.5px heading,
+    // 18px row height. Two equal columns, one-based page numbers, row-major order.
+    effectPageHeading.setBounds(224,0,60,dca::compactRadio::headingHeight);
+    for (size_t i=0; i<effectPageButtons.size(); ++i)
+        effectPageButtons[i].setBounds(220+40*static_cast<int>(i%2),
+            13+dca::compactRadio::rowPitch*static_cast<int>(i/2),32,dca::compactRadio::rowHeight);
     midiLearnButton.setBounds(800, 236, 26, 26);
     randomButton.setBounds(836, 236, 26, 26);
     if (midiLearnOverlay != nullptr)
@@ -6134,6 +6597,7 @@ void VortexAudioProcessorEditor::resized()
 void VortexAudioProcessorEditor::updateGuiTick()
 {
     updateThemeDialogStacking();
+    if (displayedLevelPins != processor.getLevelPins()) refreshLevelPins();
     if (midiLearnOverlay != nullptr && midiLearnOverlay->isVisible())
         midiLearnOverlay->refresh();
     const bool leftKeyDown = isShowing()
@@ -6152,6 +6616,7 @@ void VortexAudioProcessorEditor::updateGuiTick()
     if (sequencerOpen && sequencerPanel != nullptr)
         sequencerPanel->timerTick();
     updateAnimatedParameterDisplays();
+    if(pumperGraph!=nullptr && pumperGraph->isVisible()) pumperGraph->repaint();
     if (! presetBrowserOpen)
     {
         // Convert design-space bounds to actual zoom-space coordinates.

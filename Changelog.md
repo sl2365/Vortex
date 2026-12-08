@@ -1,5 +1,70 @@
 # Vortex — Changelog
 
+## 1.30.3 — Pinned level spacing — 8 December 2026
+
+- Move all 13 FX MIX pin LEDs 3 design pixels to the right, closer to their corresponding knobs; retain the 8 px LED diameter and restricted hit area.
+- Move the FX heading and radio group 15 px right, and move the first pinned level 15 px right to preserve the group-to-knob spacing. Reduce the pinned level pitch from 65 to 63 px, bringing the fifth level 7 px closer to the preset label.
+- Keep all knob sizes, pin layout state, parameters, DSP and other GUI geometry unchanged. Static geometry and ZIP integrity checked; Windows compilation and host appearance remain unverified.
+
+## 1.30.2 — Pinned FX mixer levels — 8 December 2026
+
+- Add a small green pin LED to the left of each of the 13 FX MIX knobs. Up to five selected levels appear in click order in the toolbar with matching abbreviated headers, no value boxes and shared parameter attachments. Unpin to remove and compact; a sixth selection leaves existing pins intact.
+- Store the ordered pin layout as additive UI metadata in both preset and DAW state; an unset layout has no pins. Keep state schema 9 and every audio parameter, MIDI assignment and sequencer target unchanged. Keep separate MIDI Learn hit areas for duplicate controls.
+- Preserve all DSP, Pumper geometry, movement bars, master controls and Template features. Resources excluded. Windows compilation and host visual/interaction testing remain unverified.
+- Standalone C++17 exhaustive checks passed: 173,486 valid ordered layouts, 875,090 malformed layouts rejected, 2,255,318 toggle transitions; geometry, DSP source equality and archive checks passed.
+
+## 1.30.1 — Stutter reliability and FX mixer — 8 December 2026
+
+- Replace Stutter's compulsory live-capture gaps with continuously recorded pre-Stutter wet input history and constant-time buffer swaps. Start from recent audio when available; wait for a valid signal after silence instead of freezing an empty slice. Refresh at repeat boundaries without an intervening dry phrase when sufficient live history exists. Preserve reverse, gate, depth, freeze and fade controls; apply rate/tempo changes after a completed repeat.
+- Allocate the extra stereo history buffer in prepare, with no allocation, copying or large clears on the audio thread. Memory increases by up to 12 seconds of stereo float history (approximately 4.4 MiB at 48 kHz). Disabled Stutter performs only inexpensive input-history recording.
+- Reduce Pumper to the standard left-panel width, preserving its draggable envelope, movement guide and six non-level controls. Add FX MIX in the right panel with all 13 existing level knobs, full-name help, value readouts and inactive-engine dimming. Move the original toolbar levels and the expansion-panel levels into this single mixer. Preserve master MIX/OUT, level semantics, parameter IDs, MIDI Learn and sequencer targets; keep development state schema 9 unchanged.
+- Preserve the other twelve DSP engines and original four effect panels; retain all movement guides and Template features. Resources excluded.
+- Standalone C++17 tests passed at 44.1, 48, 96 and 192 kHz: 76 targeted Stutter checks, 4,427,808 rhythm test frames and 896,000 sample-exact channel comparisons of the unchanged eight standalone engines (including Pumper). Source geometry, parameter wiring and archive checks passed. Windows compilation, actual host listening, GUI and CPU measurements remain unverified.
+
+## 1.30.0 — Stutter and Pumper — 8 December 2026
+
+- Add two independently switchable rhythmic wet-bus inserts, after Tremolo and Auto Pan: Stutter and Pumper. Both are off by default.
+- Stutter captures tempo-length audio slices, repeats them up to 64 times or indefinitely in Freeze, and provides repeat depth, gate, reverse blend, crossfade and level. Rate/tempo changes apply at slice boundaries; capture begins when enabled. The guide shows slice playback position and repeat activity.
+- Pumper follows host beat phase while playing, with a host-tempo/free-running fallback. Attack, hold, release and release curvature shape its attenuation envelope; the dedicated fourth page adds a draggable theme-coloured envelope with live gain/phase feedback. A 1.5 ms gain slew limits abrupt transitions.
+- Fill the final slot of FX page 3 with Stutter, enable the fourth FX radio option and retain the other eleven engine panels and movement bars. Add 14 knobs, two power controls and 16 appended sequencer target IDs (103–118); all new parameters are saved, host-automatable and MIDI-learnable. The 32-step/16-slot sequencer is unchanged.
+- Keep original four-engine processor DSP and the seven prior expansion-engine formulas unchanged. Rhythm capture storage is prepared outside the audio thread; disabled rhythmic engines reset their logical capture state without clearing large buffers on the audio thread.
+- Increment the development state schema to 9, with no migration. Build requires the new VortexRhythm.h. Resources remain excluded.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz passed: 4,480,000 sample-exact channel comparisons with the previous seven expansion engines, 56 knob-response tests, 1,024 extreme combinations, 5,002,021 finite new-effect frames, capture/reverse/freeze/gate endpoints and Pumper full-depth/host-phase checks. ASan/UBSan passed. Windows compilation, host GUI, actual listening, tempo/transport integration and CPU measurement remain unverified.
+
+## 1.29.3 — Windows build fix — 8 December 2026
+
+- Protect the wet-bus `std::max` call from the Windows SDK `max` macro, resolving MSVC C2589 at PluginProcessor.cpp:2456. No DSP, parameter, preset schema or layout changes.
+- Verify the corrected expression in a standalone C++17 test with a Windows-style `max` macro. Full Windows VST3 compilation remains unverified.
+
+## 1.29.2 — Wet-bus modulation strength and waveform smoothing — 8 December 2026
+
+- Place Tremolo and Auto Pan after the parallel wet bus (Tremolo first) so other active effects cannot fill in their attenuation or stereo movement. Preserve master MIX, the original parallel branch calculation, individual levels and power fades, and existing gate modes.
+- Increase usable depth at moderate settings; use sinusoidal movement for Sine and smoothed gain transitions for all eight amplitude-modulation waveforms. Use continuous equal-power pan gains with finite slopes at hard pan.
+- Strengthen Dimension with four complementary delay voices, expanded rate/depth/delay ranges, and a wider decorrelated side field. Update its movement-guide scale and help text.
+- Limit abrupt fractional-delay read-head motion on non-sine Chorus, Flanger and Vibrato waveforms. Avoid snapping to sine at a waveform change in Chorus, Phaser and Flanger. Preserve Vibrato's steady sine response and Ring Mod DSP.
+- Keep all GUI positions, movement bars, parameter IDs, MIDI Learn and sequencer targets. Increment development state schema to 8 due to range/routing changes; no migration.
+- Standalone tests passed at 44.1, 48, 96 and 192 kHz: zero wet-gain troughs and hard-pan endpoints, bounded waveform gain transitions, Dimension side-energy checks, 1,600 waveform/extreme combinations, 1,596,420 abrupt-edge read-head samples (maximum movement 0.451 samples per sample), and 3,420,900 sample-exact comparisons of default Vibrato sine and all eight Ring Mod waves. AddressSanitizer and UndefinedBehaviorSanitizer passed. Full Windows compilation and in-host listening are not yet verified.
+
+## 1.29.1 — Modulation intensity and build warnings — 8 December 2026
+
+- Correct MSVC C4244 in the sine-table initializer and C4456 in the expansion guide help declaration.
+- Strengthen Ensemble, Rotary, Tremolo and Auto Pan, extend rate/depth ranges where applicable and retain the original four engines, movement bars and parallel routing.
+- Use fixed-size draggable captions and main dial readouts, compact abbreviations and complete parameter help. No horizontal font compression for knob headers.
+- Use the original eight WAVE choices (Sine, Tri, Saw, Ramp, Exp, Inv Exp, Random, Rnd Sq) in Tremolo, Auto Pan, Vibrato and Ring Mod; harmonic-limited periodic Ring Mod carrier and smoothed random/LFO changes.
+- Replace the cycling page button with a Template-styled FX radio selector beside the logo: pages 1–3 active and page 4 disabled until populated.
+- Bump unreleased preset schema to 7; retain parameter IDs and target indices.
+- Stutter and Pumper are reserved for a separate development stage.
+- Standalone DSP checks passed 40,526,864 sample frames, 196 control comparisons, 112 non-default waveform comparisons and 3,584 extreme combinations in mono and stereo at 44.1, 48, 96 and 192 kHz. Endpoint and all-wave extreme tests passed under ASan/UBSan. Windows build and in-host listening/visual checks remain unverified.
+
+## 1.29.0 — Eleven-engine modulation expansion — 8 December 2026
+
+- Add independent Ensemble, Rotary, Tremolo, Auto Pan, Vibrato, Dimension and Ring Mod engines in two additional FX pages. All seven default to off.
+- Keep the original four-engine layout, controls, DSP and live movement guides; add actual signal/modulation guides for each new effect.
+- Add 49 saved knobs and seven power parameters with MIDI Learn and 56 appended sequencer targets (102 total; 32 steps and 16 target slots unchanged).
+- Share one prepared input-history ring for new delay engines. Skip inactive engine processing; preserve the original parallel wet calculation when the new effects are off.
+- Retain the Template v0.1.41 theme, browser, zoom, sequencer and gate interface. Use schema 6 for the expanded development parameter layout; older schema files are rejected.
+- Standalone numerical tests of seven DSP engines and all new controls at 44.1, 48, 96 and 192 kHz passed. Windows VST3 build and DAW listening, visuals and CPU measurements remain unverified.
+
 ## 1.28.0 — Template theme, zoom and gate consistency — 8 December 2026
 
 - Ported the exact Template v0.1.41 theme editor: XML files, recursive folder menus, associated-file Save with confirmation, zoom scaling and editable RGB hex preview with paste.
@@ -377,6 +442,15 @@
 
 # Vortex — Changelog
 
+## 1.29.0 — Eleven-engine modulation expansion — 8 December 2026
+
+- Add independent Ensemble, Rotary, Tremolo, Auto Pan, Vibrato, Dimension and Ring Mod engines in two additional FX pages. All seven default to off.
+- Keep the original four-engine layout, controls, DSP and live movement guides; add actual signal/modulation guides for each new effect.
+- Add 49 saved knobs and seven power parameters with MIDI Learn and 56 appended sequencer targets (102 total; 32 steps and 16 target slots unchanged).
+- Share one prepared input-history ring for new delay engines. Skip inactive engine processing; preserve the original parallel wet calculation when the new effects are off.
+- Retain the Template v0.1.41 theme, browser, zoom, sequencer and gate interface. Use schema 6 for the expanded development parameter layout; older schema files are rejected.
+- Standalone numerical tests of seven DSP engines and all new controls at 44.1, 48, 96 and 192 kHz passed. Windows VST3 build and DAW listening, visuals and CPU measurements remain unverified.
+
 
 ## 0.1.5 — Doubler engine overhaul — 16 November 2026
 
@@ -389,6 +463,15 @@
 - Windows/DAW compilation, audibility and click-freedom have not been verified.
 
 # Vortex — Changelog
+
+## 1.29.0 — Eleven-engine modulation expansion — 8 December 2026
+
+- Add independent Ensemble, Rotary, Tremolo, Auto Pan, Vibrato, Dimension and Ring Mod engines in two additional FX pages. All seven default to off.
+- Keep the original four-engine layout, controls, DSP and live movement guides; add actual signal/modulation guides for each new effect.
+- Add 49 saved knobs and seven power parameters with MIDI Learn and 56 appended sequencer targets (102 total; 32 steps and 16 target slots unchanged).
+- Share one prepared input-history ring for new delay engines. Skip inactive engine processing; preserve the original parallel wet calculation when the new effects are off.
+- Retain the Template v0.1.41 theme, browser, zoom, sequencer and gate interface. Use schema 6 for the expanded development parameter layout; older schema files are rejected.
+- Standalone numerical tests of seven DSP engines and all new controls at 44.1, 48, 96 and 192 kHz passed. Windows VST3 build and DAW listening, visuals and CPU measurements remain unverified.
 
 
 ## 0.1.4 — Chorus Feedback and Pre-Delay — 16 November 2026

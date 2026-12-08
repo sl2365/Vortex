@@ -163,6 +163,7 @@ private:
         ParameterDragLabel label;
         std::unique_ptr<SliderAttachment> attachment;
         juce::String help;
+        juce::String fullCaption;
         juce::String parameterId;
     };
 
@@ -180,6 +181,7 @@ private:
 
     class SequencerPanel;
     class MidiLearnOverlay;
+    class PumperEnvelopeGraph;
     class FolderTreeItem;
     class LookAndFeel final : public juce::LookAndFeel_V4, public templateTheme::PaletteProvider
     {
@@ -233,8 +235,28 @@ private:
     juce::Component content;
     std::vector<std::unique_ptr<Dial>> dials;
     std::array<Dial*, 26> effectDials {};
+    std::array<std::array<Dial*, vortex::expansion::controlCount>, vortex::expansion::engineCount> expansionDials {};
+    std::array<dca::compactRadio::LedLabelToggle, vortex::expansion::engineCount> expansionPower {};
+    std::array<std::unique_ptr<ButtonAttachment>, vortex::expansion::engineCount> expansionPowerAttachments {};
+    std::array<bool, vortex::expansion::engineCount> expansionPanelEnabled { true, true, true, true, true, true, true, true, true };
+    std::array<juce::Label, vortex::expansion::engineCount> expansionGuideHotspots {};
+    std::unique_ptr<PumperEnvelopeGraph> pumperGraph;
+    juce::Label effectPageHeading;
+    std::array<dca::compactRadio::LedLabelToggle, 4> effectPageButtons;
+    static constexpr int effectPageCount = 1 + (vortex::expansion::engineCount + 3) / 4;
+    static_assert(effectPageCount <= 4, "Update the page selector before adding more FX pages.");
+    int effectPage = 0;
+    void setEffectPage(int page);
     std::array<Dial*, 2> phaserDetailDials {};
     std::array<Dial*, 4> effectLevelDials {};
+    static_assert(vortex::levelPins::count == 4 + vortex::expansion::engineCount);
+    std::array<Dial*, vortex::levelPins::count> pinnedLevelDials {};
+    std::array<dca::compactRadio::LedLabelToggle, vortex::levelPins::count> levelPinButtons {};
+    vortex::levelPins::Packed displayedLevelPins = 0;
+    Dial* getMixLevelDial(int index) const;
+    void createLevelPins();
+    void refreshLevelPins();
+    void layoutLevelPins();
     std::array<dca::compactRadio::LedLabelToggle, 4> effectEnabledButtons {};
     // Invisible hover zones over the painted guide bars; no extra artwork.
     std::array<juce::Label, 4> sweepGuideHotspots {};
