@@ -17,7 +17,8 @@ enum class Direction
     bounce,
     reverse,
     played,
-    random
+    random,
+    once
 };
 
 enum class GateStepMode
@@ -362,10 +363,22 @@ struct Position
     float fraction = 0.0f;
 };
 
+inline bool oncePhaseActive(double phase, int length) noexcept
+{
+    return phase >= 0.0 && phase < static_cast<double>(length);
+}
+
 inline Position positionForPhase(double phase, int length,
                                  Direction direction) noexcept
 {
     length = juce::jmax(1, length);
+    if (direction == Direction::once)
+    {
+        phase = juce::jlimit(0.0, static_cast<double>(length), phase);
+        const int tick = juce::jmin(length - 1, static_cast<int>(std::floor(phase)));
+        return { tick, juce::jmax(0, tick - 1),
+                 static_cast<float>(phase - static_cast<double>(tick)) };
+    }
     const int cycleLength = direction == Direction::bounce && length > 1
                           ? 2 * (length - 1)
                           : direction == Direction::random ? length * 8
@@ -427,16 +440,30 @@ inline float applyDepthOffset(float value, float minimum, float maximum,
     float workingValue = toWorking(value);
     float workingMinimum = toWorking(minimum);
     float workingMaximum = toWorking(maximum);
-    const float excursion = bipolar
-        ? juce::jmax(std::abs(workingMinimum),
-                     std::abs(workingMaximum))
-        : workingMaximum;
-    float scale = depth <= 0.0f ? 1.0f + depth : 1.0f;
-    if (depth > 0.0f && excursion > 0.000001f)
-        scale = 1.0f + depth * (1.0f / excursion - 1.0f);
-    workingValue *= scale;
-    workingMinimum *= scale;
-    workingMaximum *= scale;
+    if (depth <= 0.0f)
+    {
+        // Preserve the original contraction and neutral arithmetic exactly.
+        const float scale = 1.0f + depth;
+        workingValue *= scale;
+        workingMinimum *= scale;
+        workingMaximum *= scale;
+    }
+    else
+    {
+        // Positive DEPTH is the inverse of contraction: every step travels
+        // linearly toward its full-scale endpoint, including silent steps.
+        // Both unipolar modes share a positive magnitude; the negative mode's
+        // sign is applied later. Bipolar retains the original sign (zero ties
+        // go toward positive full scale). The original steps are never edited.
+        const auto expand = [depth, bipolar](float input)
+        {
+            const float endpoint = bipolar && input < 0.0f ? -1.0f : 1.0f;
+            return input * (1.0f - depth) + endpoint * depth;
+        };
+        workingValue = expand(workingValue);
+        workingMinimum = expand(workingMinimum);
+        workingMaximum = expand(workingMaximum);
+    }
     const float offset = offsetAmount >= 0.0f
         ? offsetAmount * (1.0f - workingMaximum)
         : (-offsetAmount) * (lowerLimit - workingMinimum);

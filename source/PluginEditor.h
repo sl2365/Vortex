@@ -1,4 +1,5 @@
 #pragma once
+#include "SortedChoiceAttachment.h"
 #include "ComponentThemeEditor.h"
 
 #include "PluginProcessor.h"
@@ -33,15 +34,6 @@ private:
     public:
         std::function<bool()> onSavedStateReset;
         std::function<void()> onInitReset;
-        void mouseDown(const juce::MouseEvent& event) override
-        {
-            if (event.mods.isMiddleButtonDown())
-            {
-                if (onInitReset) onInitReset();
-                return;
-            }
-            juce::Slider::mouseDown(event);
-        }
         void setCentreDetent(double value, double radius)
         {
             centreDetent = value;
@@ -57,17 +49,81 @@ private:
                 return centreDetent;
             return attemptedValue;
         }
+        void mouseDown(const juce::MouseEvent& event) override
+        {
+            middleResetGesture = event.mods.isMiddleButtonDown();
+            if (middleResetGesture)
+            {
+                if (isEnabled() && onInitReset != nullptr)
+                    onInitReset();
+                return;
+            }
+            // Latch precision for the gesture: changing the native drag
+            // sensitivity halfway through an absolute drag would jump the value.
+            if (normalDragSensitivity > 0)
+                setMouseDragSensitivity(normalDragSensitivity);
+            normalDragSensitivity = 0;
+            if (event.mods.isLeftButtonDown() && event.mods.isShiftDown())
+            {
+                normalDragSensitivity = getMouseDragSensitivity();
+                setMouseDragSensitivity(normalDragSensitivity * 5);
+            }
+            juce::Slider::mouseDown(event);
+        }
+        void mouseDrag(const juce::MouseEvent& event) override
+        {
+            if (! middleResetGesture)
+                juce::Slider::mouseDrag(event);
+        }
+        void mouseUp(const juce::MouseEvent& event) override
+        {
+            if (middleResetGesture)
+            {
+                middleResetGesture = false;
+                return;
+            }
+            juce::Slider::mouseUp(event);
+            if (normalDragSensitivity > 0)
+            {
+                setMouseDragSensitivity(normalDragSensitivity);
+                normalDragSensitivity = 0;
+            }
+        }
+        void mouseWheelMove(const juce::MouseEvent& event,
+                            const juce::MouseWheelDetails& wheel) override
+        {
+            // Keep JUCE's native parameter gestures, range mapping and minimum
+            // discrete increment; scale only the wheel movement.
+            auto adjusted = wheel;
+            if (event.mods.isShiftDown())
+            {
+                adjusted.deltaX *= 0.2f;
+                adjusted.deltaY *= 0.2f;
+            }
+            juce::Slider::mouseWheelMove(event, adjusted);
+        }
         void mouseDoubleClick(const juce::MouseEvent& event) override
         {
-            if (! event.mods.isLeftButtonDown()) return;
-            if (onSavedStateReset != nullptr && onSavedStateReset())
+            if (!event.mods.isLeftButtonDown() || middleResetGesture || event.mods.isMiddleButtonDown() || event.mods.isRightButtonDown())
                 return;
+            if (onSavedStateReset != nullptr)
+            {
+                if (onSavedStateReset())
+                    return;
+                if (onInitReset != nullptr)
+                {
+                    onInitReset();
+                    return;
+                }
+            }
             juce::Slider::mouseDoubleClick(event);
         }
     private:
         double centreDetent = 0.0;
         double detentRadius = 0.0;
         bool centreDetentEnabled = false;
+        bool middleResetGesture = false;
+        int normalDragSensitivity = 0;
     };
 
     class SteppedComboBox final : public juce::ComboBox
@@ -274,7 +330,23 @@ private:
     juce::Image vortexBackdrop;
     LogoHotspot logoHotspot;
     juce::Label versionLabel;
-    dca::compactRadio::LedLabelToggle bypassButton;
+    class BypassToggle final : public juce::ToggleButton
+    {
+    public:
+        bool hitTest(int x, int y) override
+        {
+            if (!juce::ToggleButton::hitTest(x, y))
+                return false;
+            const auto centre = getLocalBounds().toFloat().getCentre();
+            const float radius = 0.5f * static_cast<float>(
+                getProperties().getWithDefault("ledDiameter", 24.0f));
+            const float dx = static_cast<float>(x) - centre.x;
+            const float dy = static_cast<float>(y) - centre.y;
+            return dx * dx + dy * dy <= radius * radius;
+        }
+    };
+    BypassToggle bypassButton;
+
     std::unique_ptr<juce::ParameterAttachment> bypassAttachment;
     juce::ToggleButton mixLockButton;
     juce::ToggleButton presetBrowserButton;
@@ -293,6 +365,8 @@ private:
     void setMidiLearnOpen(bool open);
     juce::ToggleButton randomButton { "!!!" };
     juce::ToggleButton sequencerButton { "SEQ" };
+    juce::ToggleButton sequencerPowerButton;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> sequencerPowerAttachment;
     std::unique_ptr<SequencerPanel> sequencerPanel;
     std::unique_ptr<FolderTreeItem> presetFolderRoot;
     std::unique_ptr<juce::FileChooser> presetFileChooser;

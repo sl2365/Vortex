@@ -50,11 +50,23 @@ public:
         capture.assign(static_cast<std::size_t>(sampleRate*12.0)+2,Stereo{});
         history.assign(capture.size(),Stereo{});
         minimumOnsetGap=static_cast<std::size_t>((std::max)(1.0,sampleRate*.001));
+        // Round the existing 1.5 ms gain slew with a 2 ms causal averaging window.
+        // Allocate only in prepare, never in the audio callback.
+        pumpGainHistory.assign(static_cast<std::size_t>((std::max)(1.0,std::ceil(sampleRate*.002))),1.0f);
+        pumpSlewStep=static_cast<float>(1.0/(sampleRate*.0015));
+        pumpGainScale=1.0/static_cast<double>(pumpGainHistory.size());
         reset();
     }
     void reset() noexcept { resetStutter(); resetPumper(); clearHistory(); tempo=120.0; hostBeat=0.0; locked=false; }
     void resetStutter() noexcept { length=cursor=readStart=0; repeat=0; capturedRate=-1; capturedTempo=0.0; stutterPhase=0.0f; stutterAmount=0.0f; waitingForSignal=false; }
-    void resetPumper() noexcept { freePhase=0.0; pumpPhase=0.0f; pumpGain=1.0f; }
+    void resetPumper() noexcept
+    {
+        freePhase=0.0; pumpPhase=0.0f; pumpGain=pumpSlewGain=1.0f;
+        // The unwritten history is logically unity, so inactive-block resets
+        // do not have to clear a buffer on the audio thread.
+        pumpGainWrite=pumpGainCount=pumpGainStable=0;
+        pumpGainSum=static_cast<double>(pumpGainHistory.size());
+    }
     void clock(double bpm, double beat, bool hostLocked) noexcept
     { tempo=std::clamp(bpm,10.0,1000.0); hostBeat=beat; locked=hostLocked; }
     void advance() noexcept { if(locked) hostBeat+=tempo/(60.0*sampleRate); }
@@ -155,10 +167,31 @@ public:
         phase-=std::floor(phase);
         pumpPhase=static_cast<float>(phase);
         const float target=envelopeGain(envelope(v),pumpPhase);
-        // 1.5 ms linear slew: suppress clicks at zero-duration edges or transport jumps,
-        // but reach exact silence and unity in finite time.
-        const float step=static_cast<float>(1.0/(sampleRate*.0015));
-        pumpGain+=std::clamp(target-pumpGain,-step,step);
+        // The linear slew alone still starts/stops with a sharp change of slope.
+        // Average its output over 2 ms to ease both edges, including zero attack,
+        // zero release and host phase jumps. The editable envelope is unchanged.
+        const float previous=pumpSlewGain;
+        pumpSlewGain+=std::clamp(target-pumpSlewGain,-pumpSlewStep,pumpSlewStep);
+        const auto window=pumpGainHistory.size();
+        if(window!=0)
+        {
+            const float oldest=pumpGainCount<window?1.0f:pumpGainHistory[pumpGainWrite];
+            pumpGainSum+=static_cast<double>(pumpSlewGain)-static_cast<double>(oldest);
+            pumpGainHistory[pumpGainWrite]=pumpSlewGain;
+            if(++pumpGainWrite==window) pumpGainWrite=0;
+            if(pumpGainCount<window) ++pumpGainCount;
+            if(pumpSlewGain!=previous) pumpGainStable=1;
+            else if(pumpGainStable<window) ++pumpGainStable;
+            // Exact stationary gain after one window; also removes accumulated
+            // floating-point sum error during long holds at silence or unity.
+            if(pumpGainStable==window)
+            {
+                pumpGainSum=static_cast<double>(pumpSlewGain)*static_cast<double>(window);
+                pumpGain=pumpSlewGain;
+            }
+            else pumpGain=std::clamp(static_cast<float>(pumpGainSum*pumpGainScale),0.0f,1.0f);
+        }
+        else pumpGain=pumpSlewGain;
         for(auto& sample:x) sample*=pumpGain;
         freePhase=phase+tempo/(60.0*sampleRate*period);
         if(freePhase>=1.0) freePhase-=std::floor(freePhase);
@@ -187,6 +220,10 @@ private:
         cursor=0; repeat=1; capturedRate=rateIndex(v[0]); capturedTempo=tempo;
     }
     std::vector<Stereo> capture,history;
+    std::vector<float> pumpGainHistory;
+    std::size_t pumpGainWrite=0,pumpGainCount=0,pumpGainStable=0;
+    double pumpGainSum=0.0,pumpGainScale=1.0;
+    float pumpSlewGain=1.0f,pumpSlewStep=static_cast<float>(1.0/(44100.0*.0015));
     std::size_t historyWrite=0,historyCount=0,silentFrames=0,readStart=0;
     std::size_t precedingSilence=0,onsetAge=0,minimumOnsetGap=44;
     bool waitingForSignal=false;

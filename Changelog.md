@@ -1,5 +1,20 @@
 # Vortex — Changelog
 
+## v1.31.1 — Pumper zero-time de-click (2026-12-12)
+
+- Round the existing 1.5 ms Pumper gain slew with a 2 ms running-average window, reducing abrupt gain-slope changes at zero attack/release and transport phase jumps. Preserve the editable envelope, all parameter ranges, live actual-gain marker, and exact stationary silence/unity. A full gain jump settles in approximately 3.5 ms; very short rhythmic cycles may have reduced peak attenuation.
+- Allocate the small gain history only in prepare; constant-time audio processing and logical reset without clearing buffers. No changes to Stutter, other engine DSP, GUI, presets, MIDI or sequencer.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz passed: 12 isolated edge tests, 4,608 clock/tempo/rate/envelope combinations, 47,014,086 Pumper test frames and 1,520,400 sample-exact Stutter channel comparisons. Worst isolated-edge second-difference energy was under 1% of the previous implementation. Windows compilation and audible click elimination remain to be confirmed in the host.
+
+## v1.31.0 — Template v0.1.57 consistency (2026-12-12)
+
+- Ported Template v0.1.57 non-destructive positive/negative sequencer depth, step scrolling and live value help, Shift precision controls and polarity-independent scroll direction.
+- Added alphabetical direction selector with note-triggered ONCE playback; retained existing raw choice IDs. Added compact bipolar DEPTH/OFFSET rotaries and signed MIX display without changing the stored mix value.
+- Added independently clickable 8 px green SEQ header power LED, green panel ON and orange HOST SYNC. Matched the shared 46 px SEQ button, preset browser and header geometry to the Template.
+- Ported per-instance DAW MIDI mapping persistence, state restore and capture generation handling. Legacy global maps are ignored; preset loads leave mappings intact. Arrow/hand cursor follows the actual overlay hit area; separate pinned LEVEL and duplicated power targets are preserved.
+- Updated the relative CMake path to 4.5.1. Retained all 13 effects, artwork, movement guides, FX MIX and pin layout. No effect DSP changes.
+- Standalone C++17 checks passed: 5,772,690 depth/offset comparisons and 8,992 ONCE phase checks. Shared-source identity, unaffected DSP, pin geometry and state routing checks passed. Windows compilation and host UI/DAW persistence testing outstanding.
+
 ## 1.30.3 — Pinned level spacing — 8 December 2026
 
 - Move all 13 FX MIX pin LEDs 3 design pixels to the right, closer to their corresponding knobs; retain the 8 px LED diameter and restricted hit area.

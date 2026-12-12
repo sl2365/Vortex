@@ -89,7 +89,11 @@ public:
     void cancelMidiLearn();
     void clearMidiLearn(const juce::String& id);
     int getMidiLearnCC(const juce::String& id) const;
-    juce::String getArmedMidiLearn() const { return midiArmedId; }
+    juce::String getArmedMidiLearn() const
+    {
+        const juce::ScopedLock lock(midiStateLock);
+        return midiArmedId;
+    }
     int getMidiWaveformIndex() const noexcept
     {
         return selectedWaveformIndex.load(std::memory_order_relaxed);
@@ -266,8 +270,9 @@ private:
     void timerCallback() override;
     void captureMidiCC(const juce::MidiBuffer&) noexcept;
     void updateMidiCapture();
-    void loadMidiMappings();
-    void saveMidiMappings() const;
+    void writeMidiMappingsToState(juce::ValueTree&) const;
+    void restoreMidiMappingsFromState(juce::ValueTree&);
+    void notifyMidiMappingChanged();
     void applyMidiLearnValue(const juce::String&, int value);
     void setMidiParameterActual(juce::RangedAudioParameter*, float);
     void bindParameterPointers();
@@ -285,6 +290,7 @@ private:
     std::atomic<int> activeSequencerStep { -1 };
     double sequencerFreePhase = 0.0;
     int sequencerHeldNotes = 0;
+    bool sequencerOnceRunning = false;
     float previousSequencerCanonical = 1.0f;
     float sequencerGateGain = 1.0f;
     std::array<juce::RangedAudioParameter*, vortex::sequencer::targets.size()>
@@ -383,7 +389,10 @@ private:
     std::array<std::atomic<std::uint64_t>, midiCCCount> midiIncoming {};
     std::array<std::atomic<int>, midiCCCount> midiFirstValue {};
     std::array<std::uint64_t, midiCCCount> midiConsumed {};
+    mutable juce::CriticalSection midiStateLock;
     std::array<juce::String, midiCCCount> midiMapping {};
+    std::atomic<unsigned int> midiCaptureGeneration { 0 };
+    std::atomic<unsigned int> midiCaptureAcknowledged { 0 };
     std::atomic<std::uint64_t> midiLatest { 0 };
     std::atomic<bool> midiCaptureEnabled { false };
     std::uint64_t midiSerial = 0; // Audio callback only.
