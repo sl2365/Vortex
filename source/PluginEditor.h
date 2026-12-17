@@ -142,11 +142,10 @@ private:
                 return;
             lastWheelDirection = direction;
             lastWheelTimeMs = now;
-            const int previous = getSelectedItemIndex();
-            const int current = previous < 0
-                ? (direction > 0 ? -1 : getNumItems()) : previous;
-            const int next = juce::jlimit(
-                0, getNumItems() - 1, current + direction);
+            const int current = getSelectedItemIndex();
+            const int next = current < 0
+                ? (direction > 0 ? 0 : getNumItems() - 1)
+                : juce::jlimit(0, getNumItems() - 1, current + direction);
             if (next != getSelectedItemIndex())
                 setSelectedItemIndex(next, juce::sendNotificationSync);
         }
@@ -246,6 +245,10 @@ private:
         void setThemePalette(const templateTheme::Palette& palette);
         const templateTheme::Palette& getThemePalette() const noexcept override { return *componentPalette; }
         juce::Label* createSliderTextBox(juce::Slider&) override;
+        void drawLabel(juce::Graphics&, juce::Label&) override;
+        void drawComboBox(juce::Graphics&, int, int, bool, int, int, int, int, juce::ComboBox&) override;
+        void positionComboBoxText(juce::ComboBox&, juce::Label&) override;
+        void drawComboBoxTextWhenNothingSelected(juce::Graphics&, juce::ComboBox&, juce::Label&) override;
         juce::Font getPopupMenuFont() override;
         void getIdealPopupMenuSectionHeaderSizeWithOptions(const juce::String&, int, int&, int&, const juce::PopupMenu::Options&) override;
         juce::Font getComboBoxFont(juce::ComboBox&) override;
@@ -367,7 +370,8 @@ private:
     juce::ToggleButton sequencerButton { "SEQ" };
     juce::ToggleButton sequencerPowerButton;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> sequencerPowerAttachment;
-    std::unique_ptr<SequencerPanel> sequencerPanel;
+    std::array<std::unique_ptr<SequencerPanel>, vortex::sequencer::bankCount> sequencerPanels;
+    SequencerPanel* sequencerPanel = nullptr;
     std::unique_ptr<FolderTreeItem> presetFolderRoot;
     std::unique_ptr<juce::FileChooser> presetFileChooser;
     bool presetChooserActive = false;
@@ -397,7 +401,7 @@ private:
     juce::Colour colourBarColour() const;
     void refreshComponentTheme();
     void updateThemeDialogStacking();
-    juce::Colour panelColour(int filterIndex) const;
+    void paintPanelSurround(juce::Graphics&, juce::Rectangle<float>, float globalY) const;
     void setPresetBrowserOpen(bool);
     void updatePresetBrowserVisibility();
     void rebuildPresetFolderTree();
@@ -450,7 +454,7 @@ private:
     double lastGuiFrameTime = -1.0;
 
     int observedEditorWidth = designWidth;
-    double observedThemeValue = 100.0;
+    std::uint64_t observedThemeRevision = 0;
     int stableSettingsTicks = 0;
     bool settingsDirty = false;
     bool restoringLockedMix = false;

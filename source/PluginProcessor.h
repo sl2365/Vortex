@@ -1,5 +1,5 @@
 #pragma once
-#include "ThemePalette.h"
+#include "SharedThemeStore.h"
 
 #include <JuceHeader.h>
 #include "VortexSequencer.h"
@@ -25,6 +25,8 @@ public:
     void releaseResources() override;
     using juce::AudioProcessor::processBlock;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlockBypassed;
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     bool isBusesLayoutSupported(const BusesLayout&) const override;
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -57,34 +59,13 @@ public:
         return instanceZoomPercent.load(std::memory_order_relaxed);
     }
 
-    // Global HSL default is independent of presets; lock is DAW-instance state.
-    std::array<float, 3> getColourDefaults() const noexcept
-    {
-        return { defaultHue.load(std::memory_order_relaxed),
-                 defaultSaturation.load(std::memory_order_relaxed),
-                 defaultLuminance.load(std::memory_order_relaxed) };
-    }
-    bool isColourLocked() const noexcept
-    {
-        return hasColourDefault.load(std::memory_order_relaxed)
-            && colourLocked.load(std::memory_order_relaxed);
-    }
-    bool hasSavedColourDefault() const noexcept
-    {
-        return hasColourDefault.load(std::memory_order_relaxed);
-    }
-    void setColourLocked(bool locked) noexcept
-    {
-        colourLocked.store(locked, std::memory_order_relaxed);
-    }
-    void storeColourDefaults(float hue, float saturation, float luminance);
-
-    // Same persistent CC-learn contract as Transform v1.43.25.
-    // The audio callback captures only 3-byte CC messages into atomics.
-    // Learning, parameter notifications and sequence disk I/O are on the
-    // message thread, independent of whether the editor is open.
     bool isMidiLearnTarget(const juce::String& id) const;
-    void nudgeSequencerPattern(bool gates, int displacement);
+    void nudgeSequencerPattern(bool gates, int displacement, int bank = 0);
+    static juce::Array<juce::File> listUserSequences();
+    int getSelectedWaveform(int bank = 0) const { const juce::ScopedLock lock(midiStateLock); return selectedWaveforms[static_cast<size_t>(bank)]; }
+    juce::File getSelectedUserSequence(int bank = 0) const { const juce::ScopedLock lock(midiStateLock); return selectedUserSequences[static_cast<size_t>(bank)]; }
+    void selectWaveform(int index, bool force = false, int bank = 0);
+    bool selectUserSequence(const juce::File&, bool force = false, int bank = 0);
     void armMidiLearn(const juce::String& id);
     void cancelMidiLearn();
     void clearMidiLearn(const juce::String& id);
@@ -94,26 +75,19 @@ public:
         const juce::ScopedLock lock(midiStateLock);
         return midiArmedId;
     }
-    int getMidiWaveformIndex() const noexcept
-    {
-        return selectedWaveformIndex.load(std::memory_order_relaxed);
-    }
-    int getMidiUserIndex() const noexcept
-    {
-        return selectedUserIndex.load(std::memory_order_relaxed);
-    }
-    void selectWaveform(int index);
-    bool selectUserSequence(int index);
-    void refreshUserSequences();
-
     juce::AudioProcessorValueTreeState parameters;
     static juce::AudioProcessorValueTreeState::ParameterLayout
         createParameterLayout();
     static juce::File getDataDirectory();
     static juce::File getSettingsDirectory();
-    templateTheme::Palette& componentPalette() noexcept { return componentColours; }
-    juce::File& componentThemeFile() noexcept { return associatedThemeFile; }
-    const juce::File& componentThemeSettings() const noexcept { return themeSettings; }
+    // Global live theme, shared by every editor, independent of host/preset state.
+    templateTheme::Palette& componentPalette() noexcept { return sharedTheme().palette; }
+    juce::File& componentThemeFile() noexcept { return sharedTheme().association; }
+    const juce::File& componentThemeSettings() const noexcept { return sharedTheme().settings; }
+    void componentThemeChanged() { sharedTheme().changed(); }
+    void flushComponentTheme() { sharedTheme().flush(); }
+    void serviceComponentTheme(bool forcePoll=false) { sharedTheme().service(forcePoll); }
+    std::uint64_t componentThemeRevision() const noexcept { return sharedTheme().revision(); }
     static juce::File getPresetsDirectory();
     static juce::File getSequencesDirectory();
     juce::Result savePresetToFile(const juce::File&);
@@ -129,12 +103,23 @@ public:
     }
     std::optional<float> getSavedParameterValue(
         const juce::String& parameterId) const;
-    int getActiveSequencerStep() const noexcept
+    struct SequencerDisplaySteps { int sequence; int gate; };
+    SequencerDisplaySteps getSequencerDisplaySteps(int bank) const noexcept
     {
-        return activeSequencerStep.load(std::memory_order_relaxed);
+        const auto snapshot = sequencerDisplaySteps.load(std::memory_order_relaxed);
+        return { static_cast<int>((snapshot >> (6 * bank)) & 63u) - 1,
+                 static_cast<int>((snapshot >> 18) & 63u) - 1 };
     }
+    int assignedSequencerBank(int targetChoice) const noexcept;
+    dca::targetOwnership::DropPlan planSequencerTargetDrop(int targetChoice, int bank) const noexcept;
+    bool commitSequencerTargetDrop(int targetChoice, int bank, dca::targetOwnership::Location expectedOwner);
+    void randomiseSequencerTargets(int bank);
+    void removeSequencerTarget(int bank, int slot);
+    juce::Colour sequencerColour(int bank) const noexcept
+    { return templateTheme::colour(sharedTheme().palette, templateTheme::sequencerRole(bank)); }
     std::optional<float> getSequencerAnimatedNormalised(
         const juce::String& parameterId) const noexcept;
+
     std::array<float, 4> getPhaserSweepDisplay() const noexcept
     {
         return { phaserDisplayHz[0].load(std::memory_order_relaxed),
@@ -194,9 +179,8 @@ public:
         return result;
     }
 private:
-    templateTheme::Palette componentColours = templateTheme::factoryPalette();
-    juce::File associatedThemeFile, themeSettings;
-    static constexpr int stateSchemaVersion = 9;
+    static templateTheme::SharedThemeStore& sharedTheme();
+    static constexpr int stateSchemaVersion = 10;
     std::atomic<vortex::levelPins::Packed> levelPins { 0 };
     static constexpr int channelCount = 2;
     static constexpr int maxPhaserStages = 12;
@@ -254,6 +238,8 @@ private:
         std::atomic<float>* sequencerMove = nullptr;
         std::atomic<float>* sequencerGateShortLength = nullptr;
         std::atomic<float>* sequencerGateLongLength = nullptr;
+        std::atomic<float>* sequencerGateAttack = nullptr;
+        std::atomic<float>* sequencerGateRelease = nullptr;
         std::atomic<float>* sequencerGateMode = nullptr;
         std::array<std::atomic<float>*, vortex::sequencer::stepCount>
             sequencerSteps {};
@@ -265,7 +251,13 @@ private:
             sequencerTargetEnabled {};
         std::array<std::atomic<float>*, vortex::sequencer::targetSlotCount>
             sequencerTargetDepth {};
+        std::array<std::atomic<float>*, vortex::sequencer::targetSlotCount> sequencerTargetPhase {};
     } raw;
+    std::array<ParameterPointers, vortex::sequencer::bankCount - 1> extraBanks {};
+    std::atomic<float>* masterSequencerEnabled = nullptr;
+    const ParameterPointers& bankPointers(int bank) const noexcept
+    { return bank == 0 ? raw : extraBanks[static_cast<size_t>(bank - 1)]; }
+
 
     void timerCallback() override;
     void captureMidiCC(const juce::MidiBuffer&) noexcept;
@@ -273,26 +265,27 @@ private:
     void writeMidiMappingsToState(juce::ValueTree&) const;
     void restoreMidiMappingsFromState(juce::ValueTree&);
     void notifyMidiMappingChanged();
-    void applyMidiLearnValue(const juce::String&, int value);
-    void setMidiParameterActual(juce::RangedAudioParameter*, float);
     void bindParameterPointers();
+    vortex::sequencer::TargetLayout sequencerTargetLayout() const noexcept;
+    static bool validateSequencerTargetState(const juce::ValueTree&);
+    void setSequencerTargetValue(const juce::String& id, float value);
     void setSavedParameterState(const juce::ValueTree&);
     static float load(const std::atomic<float>*) noexcept;
     bool isSequencerTargetAssigned(int targetChoice) const noexcept;
-    float sequencerTargetDepth(int targetChoice) const noexcept;
-    float sequencerModulatedValue(int targetChoice, float baseValue,
-        float canonicalSequenceValue, bool bipolar, bool unipolarNegative,
-        juce::RangedAudioParameter* valueParameter = nullptr) const noexcept;
+    float applySequencerFrames(int targetChoice, float baseValue,
+        const std::array<vortex::sequencer::ModulationFrame, vortex::sequencer::bankCount>& frames) const noexcept;
+
+    void dispatchMidiValue(const juce::String&, int);
     static float sanitiseSample(float, float) noexcept;
     void resetEffectState() noexcept;
     float readDelay(const std::vector<float>& line, int writeIndex, float delaySamples) const noexcept;
 
-    std::atomic<int> activeSequencerStep { -1 };
-    double sequencerFreePhase = 0.0;
-    int sequencerHeldNotes = 0;
-    bool sequencerOnceRunning = false;
-    float previousSequencerCanonical = 1.0f;
-    float sequencerGateGain = 1.0f;
+    struct BankClock { double freePhase = 0.0; int heldNotes = 0; bool onceRunning = false; };
+    std::array<BankClock, vortex::sequencer::bankCount> bankClocks {};
+    // Four six-bit fields (three banks and Gate); zero denotes no active step.
+    std::atomic<std::uint32_t> sequencerDisplaySteps { 0 };
+    std::array<vortex::sequencer::ModulationFrame, vortex::sequencer::bankCount> previousFrames {};
+    vortex::sequencer::GateRouteEnvelopes sequencerGateEnvelopes;
     std::array<juce::RangedAudioParameter*, vortex::sequencer::targets.size()>
         sequencerTargetParameters {};
     mutable std::array<std::atomic<float>, vortex::sequencer::targets.size()>
@@ -398,15 +391,11 @@ private:
     std::uint64_t midiSerial = 0; // Audio callback only.
     std::uint64_t midiArmAfter = 0, midiLastDrained = 0;
     juce::String midiArmedId;
-    juce::Array<juce::File> userSequenceFiles;
-    juce::uint32 userSequenceRefreshTime = 0;
-    std::atomic<int> selectedWaveformIndex { -1 }, selectedUserIndex { -1 };
-    juce::String selectedUserSequencePath;
-
+    std::array<int, vortex::sequencer::bankCount> selectedWaveforms { 4, 4, 4 };
+    std::array<juce::File, vortex::sequencer::bankCount> selectedUserSequences;
+    void ensureInitPreset() const;
+    juce::ValueTree factoryParameterState;
+    juce::Result completeCompatibleState(juce::ValueTree&, bool hostState);
     std::atomic<int> instanceZoomPercent { -1 };
-    std::atomic<bool> colourLocked { false };
-    std::atomic<bool> hasColourDefault { false };
-    std::atomic<float> defaultHue { 0.5f }, defaultSaturation { 0.5f },
-                       defaultLuminance { 0.5f };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VortexAudioProcessor)
 };

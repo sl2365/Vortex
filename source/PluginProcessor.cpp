@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "InterfaceStateLogic.h"
+#include "PresetStateCompatibility.h"
 #include "PluginEditor.h"
 #include <cmath>
 #include <cstdint>
@@ -128,47 +129,23 @@ float flangerFeedbackCoefficient(float percentage) noexcept
 }
 }
 
-void VortexAudioProcessor::storeColourDefaults(float hue, float saturation,
-                                                float luminance)
-{
-    hue = juce::jlimit(0.0f, 1.0f, hue);
-    saturation = juce::jlimit(0.0f, 1.0f, saturation);
-    luminance = juce::jlimit(0.2f, 1.0f, luminance);
-    juce::XmlElement xml("SequencerColour");
-    xml.setAttribute("sequencerHue", static_cast<double>(hue));
-    xml.setAttribute("sequencerSaturation", static_cast<double>(saturation));
-    xml.setAttribute("sequencerLuminance", static_cast<double>(luminance));
-    const juce::TemporaryFile temporary(
-        getSettingsDirectory().getChildFile("SequencerColour.xml"));
-    if (! xml.writeTo(temporary.getFile())
-        || ! temporary.overwriteTargetFileWithTemporary())
-        return; // Never claim the colour default is saved if disk writing fails.
-    defaultHue.store(hue, std::memory_order_relaxed);
-    defaultSaturation.store(saturation, std::memory_order_relaxed);
-    defaultLuminance.store(luminance, std::memory_order_relaxed);
-    hasColourDefault.store(true, std::memory_order_relaxed);
-}
-
 namespace
 {
-constexpr auto waveformMidiId = "sequencerWaveformAction";
-constexpr auto userWaveformMidiId = "sequencerUserWaveformAction";
 bool isSequencerNudge(const juce::String& id)
 {
-    return id == "sequencerStepNudge" || id == "sequencerGateNudge";
+    return vortex::sequencer::baseId(id) == "sequencerStepNudge" || id == "sequencerGateNudge";
 }
 }
 
 bool VortexAudioProcessor::isMidiLearnTarget(const juce::String& id) const
 {
-    if (id == "sequencerHue" || id == "sequencerSaturation" || id == "sequencerLuminance")
-        return false;
-    return id == waveformMidiId || id == userWaveformMidiId
+    if (vortex::sequencer::isTargetAssignmentId(id)) return false;
+    return vortex::sequencer::baseId(id) == "sequencerWaveform" || vortex::sequencer::baseId(id) == "sequencerUserSequence"
         || isSequencerNudge(id) || parameters.getParameter(id) != nullptr;
 }
 
 // Called only on the message thread, by either the editor arrows or MIDI.
-void VortexAudioProcessor::nudgeSequencerPattern(bool gates, int displacement)
+void VortexAudioProcessor::nudgeSequencerPattern(bool gates, int displacement, int bank)
 {
     constexpr int count = vortex::sequencer::stepCount;
     if (displacement % count == 0) return;
@@ -179,7 +156,7 @@ void VortexAudioProcessor::nudgeSequencerPattern(bool gates, int displacement)
         const auto index = static_cast<std::size_t>(i);
         cells[index] = parameters.getParameter(gates
             ? vortex::sequencer::gateStepParameterId(i)
-            : vortex::sequencer::stepParameterId(i));
+            : vortex::sequencer::stepParameterId(i, bank));
         if (cells[index] == nullptr) return;
         values[index] = cells[index]->convertFrom0to1(cells[index]->getValue());
     }
@@ -191,6 +168,87 @@ void VortexAudioProcessor::nudgeSequencerPattern(bool gates, int displacement)
         p->beginChangeGesture();
         p->setValueNotifyingHost(p->convertTo0to1(values[source]));
         p->endChangeGesture();
+    }
+}
+
+juce::Array<juce::File> VortexAudioProcessor::listUserSequences()
+{
+    juce::Array<juce::File> files;
+    getSequencesDirectory().findChildFiles(files, juce::File::findFiles, false, "*.vortexseq");
+    std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b)
+    { return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension(), true) < 0; });
+    return files;
+}
+
+void VortexAudioProcessor::selectWaveform(int index, bool force, int bank)
+{
+    const juce::ScopedLock lock(midiStateLock);
+    if (!juce::isPositiveAndBelow(index, 14) || (!force && selectedWaveforms[static_cast<size_t>(bank)] == index)) return;
+    const bool bipolar = parameters.getRawParameterValue(vortex::sequencer::bankId("sequencerBipolar", bank))->load() >= 0.5f;
+    const auto values = vortex::sequencer::makeWaveform(static_cast<vortex::sequencer::Waveform>(index), bipolar);
+    for (int step = 0; step < vortex::sequencer::stepCount; ++step)
+        if (auto* p = parameters.getParameter(vortex::sequencer::stepParameterId(step, bank)))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->convertTo0to1(values[static_cast<size_t>(step)]));
+            p->endChangeGesture();
+        }
+    selectedWaveforms[static_cast<size_t>(bank)] = index;
+    selectedUserSequences[static_cast<size_t>(bank)] = juce::File();
+    parameters.state.setProperty("waveform" + juce::String(bank + 1), index, nullptr);
+}
+
+bool VortexAudioProcessor::selectUserSequence(const juce::File& file, bool force, int bank)
+{
+    const juce::ScopedLock lock(midiStateLock);
+    if (!force && file == selectedUserSequences[static_cast<size_t>(bank)]) return true;
+    if (!file.existsAsFile() || file.getParentDirectory() != getSequencesDirectory()) return false;
+    const auto xml = juce::XmlDocument::parse(file);
+    if (xml == nullptr || !xml->hasTagName("VortexSequence")) return false;
+    const auto set = [this](const juce::String& id, double value)
+    {
+        if (auto* p = parameters.getParameter(id); p != nullptr && std::isfinite(value))
+        {
+            const auto& range = p->getNormalisableRange();
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->convertTo0to1(juce::jlimit(range.start, range.end, static_cast<float>(value))));
+            p->endChangeGesture();
+        }
+    };
+    if (xml->hasAttribute("gateShort")) set("sequencerGateShortLength", xml->getDoubleAttribute("gateShort", 0.5));
+    if (xml->hasAttribute("gateLong")) set("sequencerGateLongLength", xml->getDoubleAttribute("gateLong", 0.9));
+    if (xml->hasAttribute("gateAttack")) set("sequencerGateAttack", xml->getDoubleAttribute("gateAttack", 2.0));
+    if (xml->hasAttribute("gateRelease")) set("sequencerGateRelease", xml->getDoubleAttribute("gateRelease", 2.0));
+    for (auto* stepElement : xml->getChildWithTagNameIterator("Step"))
+    {
+        const int step = stepElement->getIntAttribute("index", -1);
+        if (!juce::isPositiveAndBelow(step, vortex::sequencer::stepCount)) continue;
+        set(vortex::sequencer::stepParameterId(step, bank), stepElement->getDoubleAttribute("value", 1.0));
+        if (stepElement->hasAttribute("gate")) set(vortex::sequencer::gateStepParameterId(step), stepElement->getDoubleAttribute("gate", static_cast<int>(vortex::sequencer::GateStepMode::rest)));
+    }
+    selectedUserSequences[static_cast<size_t>(bank)] = file;
+    selectedWaveforms[static_cast<size_t>(bank)] = -1;
+    parameters.state.setProperty("waveform" + juce::String(bank + 1), -1, nullptr);
+    return true;
+}
+
+void VortexAudioProcessor::dispatchMidiValue(const juce::String& id, int value)
+{
+    if (vortex::sequencer::isTargetAssignmentId(id)) return;
+    const int bank = vortex::sequencer::bankForId(id);
+    const auto base = vortex::sequencer::baseId(id);
+    if (base == "sequencerWaveform") { selectWaveform(dca::interfaceState::ccIndex(value, 14), false, bank); return; }
+    if (base == "sequencerUserSequence")
+    {
+        const auto files = listUserSequences();
+        if (!files.isEmpty()) selectUserSequence(files[dca::interfaceState::ccIndex(value, files.size())], false, bank);
+        else selectedUserSequences[static_cast<size_t>(bank)] = juce::File();
+        return;
+    }
+    if (auto* p = parameters.getParameter(id))
+    {
+        const auto snapped = p->convertTo0to1(p->convertFrom0to1(static_cast<float>(value) / 127.0f));
+        if (p->getValue() != snapped) p->setValueNotifyingHost(snapped);
     }
 }
 
@@ -223,7 +281,9 @@ void VortexAudioProcessor::restoreMidiMappingsFromState(juce::ValueTree& state)
         {
             const auto entry = mappings.getChild(i);
             if (!entry.hasType("Mapping")) continue;
-            const auto id = entry.getProperty("target").toString();
+            auto id = entry.getProperty("target").toString();
+            if (id == "sequencerWaveformAction") id = "sequencerWaveform";
+            if (id == "sequencerUserWaveformAction") id = "sequencerUserSequence";
             const auto ccText = entry.getProperty("cc").toString();
             if (id.isEmpty() || !isMidiLearnTarget(id) || ccText.isEmpty()
                 || ccText.length() > 3 || !ccText.containsOnly("0123456789")) continue;
@@ -361,10 +421,7 @@ void VortexAudioProcessor::timerCallback()
                     midiConsumed[cc] = latest;
                 else
                     // Preserve the existing behaviour for absolute controls.
-                {
-                    applyMidiLearnValue(midiMapping[cc], static_cast<int>(latest & 0x7f));
-                    midiConsumed[cc] = latest;
-                }
+                    dispatchMidiValue(midiMapping[cc], static_cast<int>(latest & 0x7f));
             }
         }
         for (std::size_t cc = 0; cc < midiIncoming.size(); ++cc)
@@ -383,132 +440,15 @@ void VortexAudioProcessor::timerCallback()
                 const int shift = dca::interfaceState::absoluteNudgeDelta(
                     before, static_cast<int>(event & 0x7f));
                 if (shift != 0)
-                    nudgeSequencerPattern(midiMapping[cc] == "sequencerGateNudge", shift);
+                    nudgeSequencerPattern(midiMapping[cc] == "sequencerGateNudge", shift, vortex::sequencer::bankForId(midiMapping[cc]));
                 continue;
             }
             if (midiMapping[cc].isEmpty()) continue;
-            applyMidiLearnValue(midiMapping[cc], static_cast<int>(event & 0x7f));
+            dispatchMidiValue(midiMapping[cc], static_cast<int>(event & 0x7f));
         }
     }
     if (mappingChanged) notifyMidiMappingChanged();
 }
-void VortexAudioProcessor::setMidiParameterActual(
-    juce::RangedAudioParameter* parameter, float value)
-{
-    if (parameter == nullptr || ! std::isfinite(value)) return;
-    const auto range = parameter->getNormalisableRange();
-    const float snapped = range.snapToLegalValue(
-        juce::jlimit(range.start, range.end, value));
-    const float norm = parameter->convertTo0to1(snapped);
-    if (std::abs(norm - parameter->getValue()) <= 0.00001f) return;
-    parameter->beginChangeGesture();
-    parameter->setValueNotifyingHost(norm);
-    parameter->endChangeGesture();
-}
-
-void VortexAudioProcessor::refreshUserSequences()
-{
-    userSequenceRefreshTime = juce::Time::getMillisecondCounter();
-    juce::Array<juce::File> files;
-    getSequencesDirectory().findChildFiles(files, juce::File::findFiles,
-                                            false, "*.vortexseq");
-    std::sort(files.begin(), files.end(), [](const juce::File& a,
-                                               const juce::File& b)
-    {
-        return a.getFileNameWithoutExtension().compareNatural(
-            b.getFileNameWithoutExtension(), true) < 0;
-    });
-    userSequenceFiles = std::move(files);
-    int actualIndex = -1;
-    for (int i = 0; i < userSequenceFiles.size(); ++i)
-        if (userSequenceFiles[i].getFullPathName() == selectedUserSequencePath)
-            actualIndex = i;
-    selectedUserIndex.store(actualIndex, std::memory_order_relaxed);
-    if (actualIndex < 0) selectedUserSequencePath.clear();
-}
-
-void VortexAudioProcessor::selectWaveform(int index)
-{
-    if (! juce::isPositiveAndBelow(index, 14)) return;
-    // A repeated CC in the same range must not rewrite the steps.
-    if (selectedWaveformIndex.load(std::memory_order_relaxed) == index) return;
-    const auto* bipolar = parameters.getRawParameterValue("sequencerBipolar");
-    const auto values = vortex::sequencer::makeWaveform(
-        static_cast<vortex::sequencer::Waveform>(index),
-        bipolar != nullptr && bipolar->load() >= 0.5f);
-    for (int step = 0; step < vortex::sequencer::stepCount; ++step)
-        setMidiParameterActual(parameters.getParameter(
-            vortex::sequencer::stepParameterId(step)),
-            values[static_cast<size_t>(step)]);
-    selectedWaveformIndex.store(index, std::memory_order_relaxed);
-    selectedUserSequencePath.clear();
-    selectedUserIndex.store(-1, std::memory_order_relaxed);
-}
-
-bool VortexAudioProcessor::selectUserSequence(int index)
-{
-    if (! juce::isPositiveAndBelow(index, userSequenceFiles.size())) return false;
-    const auto file = userSequenceFiles[index];
-    if (file.getFullPathName() == selectedUserSequencePath) return true;
-    const auto xml = juce::XmlDocument::parse(file);
-    if (xml == nullptr || ! xml->hasTagName("VortexSequence")) return false;
-    if (xml->hasAttribute("gateShort"))
-        setMidiParameterActual(parameters.getParameter("sequencerGateShortLength"),
-            static_cast<float>(xml->getDoubleAttribute("gateShort", 0.5)));
-    if (xml->hasAttribute("gateLong"))
-        setMidiParameterActual(parameters.getParameter("sequencerGateLongLength"),
-            static_cast<float>(xml->getDoubleAttribute("gateLong", 0.9)));
-    for (auto* stepXml : xml->getChildWithTagNameIterator("Step"))
-    {
-        const int step = stepXml->getIntAttribute("index", -1);
-        if (! juce::isPositiveAndBelow(step, vortex::sequencer::stepCount)) continue;
-        setMidiParameterActual(parameters.getParameter(
-            vortex::sequencer::stepParameterId(step)),
-            static_cast<float>(stepXml->getDoubleAttribute("value", 1.0)));
-        if (stepXml->hasAttribute("gate"))
-            setMidiParameterActual(parameters.getParameter(
-                vortex::sequencer::gateStepParameterId(step)),
-                static_cast<float>(stepXml->getDoubleAttribute("gate", 3.0)));
-    }
-    selectedUserSequencePath = file.getFullPathName();
-    selectedUserIndex.store(index, std::memory_order_relaxed);
-    selectedWaveformIndex.store(-1, std::memory_order_relaxed);
-    return true;
-}
-
-void VortexAudioProcessor::applyMidiLearnValue(const juce::String& id, int value)
-{
-    value = juce::jlimit(0, 127, value);
-    if (id == waveformMidiId)
-    {
-        const int index = value * 14 / 128;
-        if (index != selectedWaveformIndex.load(std::memory_order_relaxed))
-            selectWaveform(index);
-        return;
-    }
-    if (id == userWaveformMidiId)
-    {
-        if (juce::Time::getMillisecondCounter() - userSequenceRefreshTime >= 1000u)
-            refreshUserSequences();
-        const int count = userSequenceFiles.size();
-        if (count <= 0) return;
-        const int index = static_cast<int>(static_cast<std::int64_t>(value)
-                                            * count / 128);
-        if (index >= 0 && index < count)
-            selectUserSequence(index);
-        return;
-    }
-    if (auto* parameter = parameters.getParameter(id))
-    {
-        const float snapped = parameter->convertTo0to1(
-            parameter->convertFrom0to1(static_cast<float>(value) / 127.0f));
-        if (std::abs(parameter->getValue() - snapped) <= 0.00001f) return;
-        parameter->beginChangeGesture();
-        parameter->setValueNotifyingHost(snapped);
-        parameter->endChangeGesture();
-    }
-}
-
 VortexAudioProcessor::VortexAudioProcessor()
     : AudioProcessor(BusesProperties()
           .withInput("Input", juce::AudioChannelSet::stereo(), true)
@@ -516,60 +456,38 @@ VortexAudioProcessor::VortexAudioProcessor()
       parameters(*this, nullptr, "VortexParameters", createParameterLayout())
 {
     bindParameterPointers();
-    for (auto& event : midiIncoming)
-        event.store(0, std::memory_order_relaxed);
-    for (auto& first : midiFirstValue) first.store(0, std::memory_order_relaxed);
+    sequencerDisplaySteps.store(0, std::memory_order_relaxed);
     for (auto& value : sequencerAnimatedNormalised)
         value.store(-1.0f, std::memory_order_relaxed);
     parameters.state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
+    for (int bank = 0; bank < vortex::sequencer::bankCount; ++bank)
+        parameters.state.setProperty("waveform" + juce::String(bank + 1),
+            static_cast<int>(vortex::sequencer::Waveform::sine), nullptr);
+    parameters.state.setProperty("fxLevelPins", 0, nullptr);
+    factoryParameterState = parameters.copyState();
     setSavedParameterState(parameters.copyState());
-    getSettingsDirectory().createDirectory();
-    themeSettings = getSettingsDirectory();
-    if (themeSettings.createDirectory().failed() || !themeSettings.hasWriteAccess())
-        themeSettings = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-            .getChildFile("Dead Channel Audio").getChildFile(juce::String(JucePlugin_Name) + "_Data")
-            .getChildFile("Settings");
-    themeSettings.createDirectory();
-    templateTheme::readTheme(themeSettings.getChildFile("Theme.xml"), componentColours);
-    refreshUserSequences();
-    updateMidiCapture();
-    // Identical persistent HSL colour file contract to Transform v1.43.25.
-    const auto colourXml = juce::XmlDocument::parse(
-        getSettingsDirectory().getChildFile("SequencerColour.xml"));
-    if (colourXml != nullptr && colourXml->hasTagName("SequencerColour"))
-    {
-        const std::array<const char*, 3> ids {
-            "sequencerHue", "sequencerSaturation", "sequencerLuminance" };
-        std::array<float, 3> values {};
-        bool valid = true;
-        for (size_t i = 0; i < values.size(); ++i)
-        {
-            if (! colourXml->hasAttribute(ids[i])) { valid = false; break; }
-            const double value = colourXml->getDoubleAttribute(ids[i]);
-            if (! std::isfinite(value)
-                || value < (i == 2 ? 0.2 : 0.0) - 0.00001
-                || value > 1.0) { valid = false; break; }
-            values[i] = static_cast<float>(value);
-        }
-        if (valid)
-        {
-            defaultHue.store(values[0], std::memory_order_relaxed);
-            defaultSaturation.store(values[1], std::memory_order_relaxed);
-            defaultLuminance.store(values[2], std::memory_order_relaxed);
-            hasColourDefault.store(true, std::memory_order_relaxed);
-            // New instances start with the globally saved colour; DAW
-            // state restoration subsequently restores the instance colour.
-            const std::array<const char*, 3> colourIds {
-                "sequencerHue", "sequencerSaturation", "sequencerLuminance" };
-            for (size_t i = 0; i < colourIds.size(); ++i)
-                setMidiParameterActual(parameters.getParameter(colourIds[i]),
-                    values[i]);
-            colourLocked.store(true, std::memory_order_relaxed);
-            setSavedParameterState(parameters.copyState());
-        }
-    }
+    (void) sharedTheme();
     getPresetsDirectory().createDirectory();
     getSequencesDirectory().createDirectory();
+    ensureInitPreset();
+
+    for (auto& event : midiIncoming) event.store(0, std::memory_order_relaxed);
+    for (auto& first : midiFirstValue) first.store(0, std::memory_order_relaxed);
+    updateMidiCapture();
+}
+
+templateTheme::SharedThemeStore& VortexAudioProcessor::sharedTheme()
+{
+    static templateTheme::SharedThemeStore theme([] {
+        auto directory = getSettingsDirectory();
+        if (directory.createDirectory().failed() || !directory.hasWriteAccess())
+            directory = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                .getChildFile("Dead Channel Audio").getChildFile(juce::String(JucePlugin_Name) + "_Data")
+                .getChildFile("Settings");
+        directory.createDirectory();
+        return directory;
+    }());
+    return theme;
 }
 
 juce::File VortexAudioProcessor::getDataDirectory()
@@ -619,6 +537,32 @@ juce::File VortexAudioProcessor::getSequencesDirectory()
     return getDataDirectory().getChildFile("Sequences");
 }
 
+// Construct INIT from the immutable factory snapshot, not the current patch.
+void VortexAudioProcessor::ensureInitPreset() const
+{
+    static juce::CriticalSection creationLock;
+    const juce::ScopedLock lock(creationLock);
+    const auto folder = getPresetsDirectory().getChildFile("Default");
+    if (folder.createDirectory().failed()) return;
+    const auto target = folder.getChildFile("INIT.vortexpreset");
+    if (target.exists()) return;
+    auto state = factoryParameterState.createCopy();
+    if (auto xml = state.createXml())
+    {
+        const juce::TemporaryFile temp(target);
+        if (temp.getFile().replaceWithText(xml->toString()) && !target.exists())
+        {
+#if JUCE_WINDOWS
+            // Do not replace an INIT created concurrently by a different host.
+            ::MoveFileW(temp.getFile().getFullPathName().toWideCharPointer(),
+                        target.getFullPathName().toWideCharPointer());
+#else
+            temp.overwriteTargetFileWithTemporary();
+#endif
+        }
+    }
+}
+
 juce::Result VortexAudioProcessor::savePresetToFile(
     const juce::File& presetFile)
 {
@@ -633,7 +577,10 @@ juce::Result VortexAudioProcessor::savePresetToFile(
     if (! parent.isDirectory() && parent.createDirectory().failed())
         return juce::Result::fail("The preset folder could not be created.");
 
+    const juce::ScopedLock lock(midiStateLock);
     auto state = parameters.copyState();
+    if (!validateSequencerTargetState(state))
+        return juce::Result::fail("Invalid sequencer targets: each parameter may be assigned only once.");
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     state.removeProperty("currentPresetPath", nullptr);
     state.setProperty("fxLevelPins", static_cast<int>(getLevelPins()), nullptr);
@@ -652,6 +599,26 @@ juce::Result VortexAudioProcessor::savePresetToFile(
     return juce::Result::ok();
 }
 
+juce::Result VortexAudioProcessor::completeCompatibleState(juce::ValueTree& state, bool hostState)
+{
+    using namespace vortex::sequencer;
+    const auto pins = state.getProperty("fxLevelPins", 0);
+    const auto result = dca::presetState::complete(state, factoryParameterState, parameters,
+        stateSchemaVersion, bankCount, targetSlotCount, static_cast<int>(Waveform::sine),
+        [](int schema)
+        {
+            if (schema == stateSchemaVersion) return static_cast<int>(targets.size());
+            if (schema == 5) return 46;
+            // Schema 6 used a continuous 0–100 Shape rather than the discrete Wave choices.
+            if (schema == 7 || schema == 8) return 102;
+            if (schema == 9) return 118;
+            return -1;
+        },
+        isTargetAssignmentId, targetParameterId, juce::Identifier("instanceGuiZoom"), hostState);
+    if (result.wasOk()) state.setProperty("fxLevelPins", pins, nullptr);
+    return result;
+}
+
 juce::Result VortexAudioProcessor::loadPresetFromFile(
     const juce::File& presetFile)
 {
@@ -667,31 +634,26 @@ juce::Result VortexAudioProcessor::loadPresetFromFile(
     if (xml == nullptr || ! xml->hasTagName("VortexParameters"))
         return juce::Result::fail("This is not a Vortex preset.");
     auto restored = juce::ValueTree::fromXml(*xml);
-    if (static_cast<int>(restored.getProperty("schemaVersion", 0))
-        != stateSchemaVersion)
-        return juce::Result::fail(
-            "This preset does not use the current Vortex schema.");
+    if (const auto completed = completeCompatibleState(restored, false); completed.failed())
+        return completed;
+
+    if (!validateSequencerTargetState(restored))
+        return juce::Result::fail("Invalid sequencer targets: each parameter may be assigned only once.");
 
     restored.removeProperty("currentPresetPath", nullptr);
     for (int i = restored.getNumChildren(); --i >= 0;)
         if (restored.getChild(i).hasType("MidiLearnMappings"))
             restored.removeChild(i, nullptr);
-    if (isColourLocked())
-    {
-        const auto defaults = getColourDefaults();
-        const std::array<const char*, 3> ids
-            { "sequencerHue", "sequencerSaturation", "sequencerLuminance" };
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < restored.getNumChildren(); ++j)
-            {
-                auto child = restored.getChild(j);
-                if (child.getProperty("id").toString() == ids[static_cast<size_t>(i)])
-                    child.setProperty("value", defaults[static_cast<size_t>(i)], nullptr);
-            }
-    }
+
+    const juce::ScopedLock lock(midiStateLock);
     setLevelPins(static_cast<vortex::levelPins::Packed>(static_cast<int>(restored.getProperty("fxLevelPins", 0))));
     setSavedParameterState(restored);
     parameters.replaceState(restored);
+    for (int bank = 0; bank < vortex::sequencer::bankCount; ++bank)
+    {
+        selectedWaveforms[static_cast<size_t>(bank)] = juce::jlimit(-1, 13, static_cast<int>(restored.getProperty("waveform" + juce::String(bank + 1), 4)));
+        selectedUserSequences[static_cast<size_t>(bank)] = juce::File();
+    }
     parameters.state.setProperty(
         "currentPresetPath", presetFile.getFullPathName(), nullptr);
     pendingProcessingReset.store(true, std::memory_order_release);
@@ -748,6 +710,15 @@ VortexAudioProcessor::createParameterLayout()
         .withValueFromStringFunction([](const juce::String& text)
         {
             return text.getFloatValue() * 0.01f;
+        });
+    const auto targetPhaseAttributes = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float value, int)
+        {
+            return juce::String(juce::roundToInt(value * 360.0f)) + juce::String::fromUTF8("\xc2\xb0");
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            return text.getFloatValue() / 360.0f;
         });
     const auto sequencerDepthOffsetAttributes = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction([](float value, int)
@@ -919,83 +890,86 @@ VortexAudioProcessor::createParameterLayout()
     layout.push_back(std::make_unique<APB>(
         juce::ParameterID(ParameterIds::bypass, 1), "Bypass", false));
 
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID("sequencerEnabled", 1), "Sequencer Enabled", true));
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID("sequencerHostSync", 1), "Sequencer Host Sync", true));
-    layout.push_back(std::make_unique<APC>(
-        juce::ParameterID("sequencerRate", 1), "Sequencer Rate",
-        juce::StringArray { "1/128", "1/64T", "1/64", "1/32T", "1/32",
-            "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/4", "1/2T",
-            "1/2", "1/1" }, 6));
-    layout.push_back(std::make_unique<API>(
-        juce::ParameterID("sequencerStart", 1), "Sequencer Start", 1,
-        vortex::sequencer::stepCount - 1, 1));
-    layout.push_back(std::make_unique<API>(
-        juce::ParameterID("sequencerEnd", 1), "Sequencer End", 2,
-        vortex::sequencer::stepCount, vortex::sequencer::stepCount));
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID("sequencerRangeLink", 1),
-        "Sequencer Range Link", false));
-    layout.push_back(std::make_unique<APC>(
-        juce::ParameterID("sequencerDirection", 1), "Sequencer Direction",
-        juce::StringArray { "Loop", "Bounce", "Reverse", "Played", "Random", "Once" },
-        0));
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID("sequencerBipolar", 1), "Sequencer Bipolar", false));
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID("sequencerUnipolarNegative", 1),
-        "Sequencer Unipolar Negative", false));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerAttack", 1), "Sequencer Attack",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
-        targetDepthAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerRelease", 1), "Sequencer Release",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
-        targetDepthAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerPeak", 1), "Sequencer Depth",
-        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
-        sequencerDepthOffsetAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerMove", 1), "Sequencer Offset",
-        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
-        sequencerDepthOffsetAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerHue", 1), "Sequencer Hue",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerSaturation", 1), "Sequencer Saturation",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerLuminance", 1), "Sequencer Luminance",
-        juce::NormalisableRange<float>(0.2f, 1.0f, 0.001f), 0.5f));
-
-    for (int step = 0; step < vortex::sequencer::stepCount; ++step)
-        layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(vortex::sequencer::stepParameterId(step), 1),
-            "Sequencer Step " + juce::String(step + 1),
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0001f), 1.0f));
-
-    juce::StringArray targetNames { "None" };
-    for (const auto& target : vortex::sequencer::targets)
-        targetNames.add(target.displayName);
-    for (int slot = 0; slot < vortex::sequencer::targetSlotCount; ++slot)
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("sequencerMasterEnabled", 1), "Sequencer Master Enabled", true));
+    const auto defaultSteps = vortex::sequencer::makeWaveform(vortex::sequencer::Waveform::sine, false);
+    for (int bank = 0; bank < vortex::sequencer::bankCount; ++bank)
     {
-        layout.push_back(std::make_unique<APC>(
-            juce::ParameterID(vortex::sequencer::targetParameterId(slot), 1),
-            "Sequencer Target " + juce::String(slot + 1), targetNames, 0));
+        const auto bankName = "SEQ " + juce::String(bank + 1);
         layout.push_back(std::make_unique<APB>(
-            juce::ParameterID(
-                vortex::sequencer::targetEnabledParameterId(slot), 1),
-            "Sequencer Target " + juce::String(slot + 1) + " Enabled", true));
+            juce::ParameterID(vortex::sequencer::bankId("sequencerEnabled", bank), 1), bankName + " Enabled", bank == 0));
+        layout.push_back(std::make_unique<APB>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerHostSync", bank), 1), bankName + " Host Sync", true));
+        layout.push_back(std::make_unique<APC>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerRate", bank), 1), bankName + " Rate",
+            juce::StringArray { "1/128", "1/64T", "1/64", "1/32T", "1/32",
+                "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/4", "1/2T",
+                "1/2", "1/1" }, 6));
+        layout.push_back(std::make_unique<API>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerStart", bank), 1), bankName + " Start", 1,
+            vortex::sequencer::stepCount - 1, 1));
+        layout.push_back(std::make_unique<API>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerEnd", bank), 1), bankName + " End", 2,
+            vortex::sequencer::stepCount, vortex::sequencer::stepCount));
+        layout.push_back(std::make_unique<APB>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerRangeLink", bank), 1),
+            bankName + " Range Link", false));
+        layout.push_back(std::make_unique<APC>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerDirection", bank), 1), bankName + " Direction",
+            juce::StringArray { "Forward", "Bounce", "Reverse", "Played", "Random", "Once" },
+            0));
+        layout.push_back(std::make_unique<APB>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerBipolar", bank), 1), bankName + " Bipolar", false));
+        layout.push_back(std::make_unique<APB>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerUnipolarNegative", bank), 1),
+            bankName + " Unipolar Negative", false));
         layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(
-                vortex::sequencer::targetDepthParameterId(slot), 1),
-            "Sequencer Target " + juce::String(slot + 1) + " Depth",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 1.0f,
+            juce::ParameterID(vortex::sequencer::bankId("sequencerAttack", bank), 1), bankName + " Attack",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
             targetDepthAttributes));
+        layout.push_back(std::make_unique<APF>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerRelease", bank), 1), bankName + " Release",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
+            targetDepthAttributes));
+        layout.push_back(std::make_unique<APF>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerPeak", bank), 1), bankName + " Depth",
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
+            sequencerDepthOffsetAttributes));
+        layout.push_back(std::make_unique<APF>(
+            juce::ParameterID(vortex::sequencer::bankId("sequencerMove", bank), 1), bankName + " Offset",
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
+            sequencerDepthOffsetAttributes));
+        for (int step = 0; step < vortex::sequencer::stepCount; ++step)
+            layout.push_back(std::make_unique<APF>(
+                juce::ParameterID(vortex::sequencer::stepParameterId(step, bank), 1),
+                bankName + " Step " + juce::String(step + 1),
+                juce::NormalisableRange<float>(0.0f, 1.0f, 0.0001f), defaultSteps[static_cast<size_t>(step)]));
+
+        juce::StringArray targetNames { "None" };
+        for (const auto& target : vortex::sequencer::targets)
+            targetNames.add(target.displayName);
+        for (int slot = 0; slot < vortex::sequencer::targetSlotCount; ++slot)
+        {
+            layout.push_back(std::make_unique<APC>(
+                juce::ParameterID(vortex::sequencer::targetParameterId(slot, bank), 1),
+                bankName + " Target " + juce::String(slot + 1), targetNames, 0,
+                juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+            layout.push_back(std::make_unique<APB>(
+                juce::ParameterID(
+                    vortex::sequencer::targetEnabledParameterId(slot, bank), 1),
+                bankName + " Target " + juce::String(slot + 1) + " Enabled", true));
+            layout.push_back(std::make_unique<APF>(
+                juce::ParameterID(
+                    vortex::sequencer::targetDepthParameterId(slot, bank), 1),
+                bankName + " Target " + juce::String(slot + 1) + " Depth",
+                juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 1.0f,
+                targetDepthAttributes));
+            layout.push_back(std::make_unique<APF>(
+                juce::ParameterID(vortex::sequencer::targetPhaseParameterId(slot, bank), 1),
+                bankName + " Target " + juce::String(slot + 1) + " Phase",
+                juce::NormalisableRange<float>(0.0f, 1.0f, 1.0f / 360.0f), 0.0f,
+                targetPhaseAttributes));
+        }
+
     }
 
     layout.push_back(std::make_unique<APF>(
@@ -1017,6 +991,15 @@ VortexAudioProcessor::createParameterLayout()
     layout.push_back(std::make_unique<APC>(
         juce::ParameterID("sequencerGateMode", 1), "Sequencer Gate Mode",
         juce::StringArray { "Input", "Effect", "Output", "Off" }, 0));
+
+    const auto gateTimeAttributes = juce::AudioParameterFloatAttributes()
+        .withLabel("ms")
+        .withStringFromValueFunction([](float value, int) { return juce::String(value, 1) + " ms"; })
+        .withValueFromStringFunction([](const juce::String& text) { return text.getFloatValue(); });
+    for (const auto* id : { "sequencerGateAttack", "sequencerGateRelease" })
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(id, 1),
+            juce::String(id) == "sequencerGateAttack" ? "Gate Attack" : "Gate Release",
+            juce::NormalisableRange<float>(1.0f, 100.0f, 0.1f), 2.0f, gateTimeAttributes));
 
     // Independent wet-only output levels for the four engines.
     // 100% is unity, 0% is mute, and 200% is +6 dB of wet trim.
@@ -1150,39 +1133,47 @@ void VortexAudioProcessor::bindParameterPointers()
     raw.mix = bind(ParameterIds::mix);
     raw.output = bind(ParameterIds::output);
     raw.bypass = bind(ParameterIds::bypass);
-    raw.sequencerEnabled = bind("sequencerEnabled");
-    raw.sequencerHostSync = bind("sequencerHostSync");
-    raw.sequencerRate = bind("sequencerRate");
-    raw.sequencerStart = bind("sequencerStart");
-    raw.sequencerEnd = bind("sequencerEnd");
-    raw.sequencerDirection = bind("sequencerDirection");
-    raw.sequencerBipolar = bind("sequencerBipolar");
-    raw.sequencerUnipolarNegative = bind("sequencerUnipolarNegative");
-    raw.sequencerAttack = bind("sequencerAttack");
-    raw.sequencerRelease = bind("sequencerRelease");
-    raw.sequencerPeak = bind("sequencerPeak");
-    raw.sequencerMove = bind("sequencerMove");
+    masterSequencerEnabled = bind("sequencerMasterEnabled");
+    for (int bank = 0; bank < vortex::sequencer::bankCount; ++bank)
+    {
+        auto& bankRaw = bank == 0 ? raw : extraBanks[static_cast<size_t>(bank - 1)];
+        bankRaw.sequencerEnabled = bind(vortex::sequencer::bankId("sequencerEnabled", bank));
+        bankRaw.sequencerHostSync = bind(vortex::sequencer::bankId("sequencerHostSync", bank));
+        bankRaw.sequencerRate = bind(vortex::sequencer::bankId("sequencerRate", bank));
+        bankRaw.sequencerStart = bind(vortex::sequencer::bankId("sequencerStart", bank));
+        bankRaw.sequencerEnd = bind(vortex::sequencer::bankId("sequencerEnd", bank));
+        bankRaw.sequencerDirection = bind(vortex::sequencer::bankId("sequencerDirection", bank));
+        bankRaw.sequencerBipolar = bind(vortex::sequencer::bankId("sequencerBipolar", bank));
+        bankRaw.sequencerUnipolarNegative = bind(vortex::sequencer::bankId("sequencerUnipolarNegative", bank));
+        bankRaw.sequencerAttack = bind(vortex::sequencer::bankId("sequencerAttack", bank));
+        bankRaw.sequencerRelease = bind(vortex::sequencer::bankId("sequencerRelease", bank));
+        bankRaw.sequencerPeak = bind(vortex::sequencer::bankId("sequencerPeak", bank));
+        bankRaw.sequencerMove = bind(vortex::sequencer::bankId("sequencerMove", bank));
+        for (int step = 0; step < vortex::sequencer::stepCount; ++step)
+        {
+            const auto index = static_cast<size_t>(step);
+            bankRaw.sequencerSteps[index] = bind(
+                vortex::sequencer::stepParameterId(step, bank));
+        }
+        for (int slot = 0; slot < vortex::sequencer::targetSlotCount; ++slot)
+        {
+            const auto index = static_cast<size_t>(slot);
+            bankRaw.sequencerTargets[index] = bind(
+                vortex::sequencer::targetParameterId(slot, bank));
+            bankRaw.sequencerTargetEnabled[index] = bind(
+                vortex::sequencer::targetEnabledParameterId(slot, bank));
+            bankRaw.sequencerTargetDepth[index] = bind(
+                vortex::sequencer::targetDepthParameterId(slot, bank));
+            bankRaw.sequencerTargetPhase[index] = bind(vortex::sequencer::targetPhaseParameterId(slot, bank));
+        }
+    }
     raw.sequencerGateShortLength = bind("sequencerGateShortLength");
     raw.sequencerGateLongLength = bind("sequencerGateLongLength");
+    raw.sequencerGateAttack = bind("sequencerGateAttack");
+    raw.sequencerGateRelease = bind("sequencerGateRelease");
     raw.sequencerGateMode = bind("sequencerGateMode");
     for (int step = 0; step < vortex::sequencer::stepCount; ++step)
-    {
-        const auto index = static_cast<size_t>(step);
-        raw.sequencerSteps[index] = bind(
-            vortex::sequencer::stepParameterId(step));
-        raw.sequencerGateSteps[index] = bind(
-            vortex::sequencer::gateStepParameterId(step));
-    }
-    for (int slot = 0; slot < vortex::sequencer::targetSlotCount; ++slot)
-    {
-        const auto index = static_cast<size_t>(slot);
-        raw.sequencerTargets[index] = bind(
-            vortex::sequencer::targetParameterId(slot));
-        raw.sequencerTargetEnabled[index] = bind(
-            vortex::sequencer::targetEnabledParameterId(slot));
-        raw.sequencerTargetDepth[index] = bind(
-            vortex::sequencer::targetDepthParameterId(slot));
-    }
+        raw.sequencerGateSteps[static_cast<size_t>(step)] = bind(vortex::sequencer::gateStepParameterId(step));
     for (size_t target = 0; target < vortex::sequencer::targets.size(); ++target)
         sequencerTargetParameters[target] = parameters.getParameter(
             vortex::sequencer::targets[target].parameterId);
@@ -1195,89 +1186,167 @@ float VortexAudioProcessor::load(const std::atomic<float>* value) noexcept
     return std::isfinite(loaded) ? loaded : 0.0f;
 }
 
+vortex::sequencer::TargetLayout VortexAudioProcessor::sequencerTargetLayout() const noexcept
+{
+    vortex::sequencer::TargetLayout layout;
+    for (int bank = 0; bank < vortex::sequencer::bankCount; ++bank)
+    {
+        const auto& bankRaw = bankPointers(bank);
+        for (size_t slot = 0; slot < bankRaw.sequencerTargets.size(); ++slot)
+            layout.choices[static_cast<size_t>(bank)][slot] = juce::roundToInt(load(bankRaw.sequencerTargets[slot]));
+    }
+    return layout;
+}
+
+bool VortexAudioProcessor::validateSequencerTargetState(const juce::ValueTree& state)
+{
+    using namespace vortex::sequencer;
+    TargetLayout layout;
+    for (int bank = 0; bank < bankCount; ++bank)
+        for (int slot = 0; slot < targetSlotCount; ++slot)
+        {
+            const auto id = targetParameterId(slot, bank);
+            int matches = 0;
+            for (int i = 0; i < state.getNumChildren(); ++i)
+            {
+                const auto child = state.getChild(i);
+                if (child.getProperty("id").toString() != id) continue;
+                if (++matches != 1 || !child.hasProperty("value")) return false;
+                const auto valueText = child.getProperty("value").toString();
+                const auto* begin = valueText.toRawUTF8();
+                const auto* end = begin + valueText.getNumBytesAsUTF8();
+                double value = 0.0;
+                const auto parsed = std::from_chars(begin, end, value);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value) || value < 0.0
+                    || value > static_cast<double>(targets.size()) || std::floor(value) != value) return false;
+                layout.choices[static_cast<size_t>(bank)][static_cast<size_t>(slot)] = static_cast<int>(value);
+            }
+            if (matches != 1) return false;
+        }
+    return layout.valid();
+}
+
+int VortexAudioProcessor::assignedSequencerBank(int targetChoice) const noexcept
+{
+    if (!vortex::sequencer::TargetLayout::validChoice(targetChoice)) return -1;
+    // Label colour follows ownership, not enabled state.
+    for (int bank = 0; bank < vortex::sequencer::bankCount; ++bank)
+        for (auto* choice : bankPointers(bank).sequencerTargets)
+            if (juce::roundToInt(load(choice)) == targetChoice) return bank;
+    return -1;
+}
+
+dca::targetOwnership::DropPlan VortexAudioProcessor::planSequencerTargetDrop(int choice, int bank) const noexcept
+{
+    return sequencerTargetLayout().plan(choice, bank);
+}
+
+void VortexAudioProcessor::setSequencerTargetValue(const juce::String& id, float value)
+{
+    if (auto* parameter = parameters.getParameter(id))
+    {
+        const auto normalised = parameter->convertTo0to1(value);
+        if (parameter->getValue() == normalised) return;
+        parameter->beginChangeGesture();
+        parameter->setValueNotifyingHost(normalised);
+        parameter->endChangeGesture();
+    }
+}
+
+bool VortexAudioProcessor::commitSequencerTargetDrop(int choice, int bank, dca::targetOwnership::Location expectedOwner)
+{
+    using namespace vortex::sequencer;
+    using dca::targetOwnership::DropKind;
+    {
+        const juce::ScopedLock lock(midiStateLock);
+        // Recheck ownership and capacity after the asynchronous confirmation.
+        const auto plan = sequencerTargetLayout().plan(choice, bank);
+        if (!(plan.source == expectedOwner)) return false;
+        if (plan.kind == DropKind::unchanged) return true;
+        if (plan.kind != DropKind::add && plan.kind != DropKind::move) return false;
+        const int slot = plan.destination.slot;
+        if (plan.kind == DropKind::move)
+        {
+            const auto& source = bankPointers(plan.source.bank);
+            const auto index = static_cast<size_t>(plan.source.slot);
+            const auto depth = load(source.sequencerTargetDepth[index]);
+            const auto phase = load(source.sequencerTargetPhase[index]);
+            const auto enabled = load(source.sequencerTargetEnabled[index]);
+            // Clear source before publishing destination; no duplicate exists during the edit.
+            setSequencerTargetValue(targetParameterId(plan.source.slot, plan.source.bank), 0.0f);
+            setSequencerTargetValue(targetDepthParameterId(slot, bank), depth);
+            setSequencerTargetValue(targetPhaseParameterId(slot, bank), phase);
+            setSequencerTargetValue(targetEnabledParameterId(slot, bank), enabled);
+        }
+        else
+        {
+            setSequencerTargetValue(targetPhaseParameterId(slot, bank), 0.0f);
+            setSequencerTargetValue(targetEnabledParameterId(slot, bank), 1.0f);
+        }
+        setSequencerTargetValue(targetParameterId(slot, bank), static_cast<float>(choice));
+    }
+    updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+    return true;
+}
+
+void VortexAudioProcessor::removeSequencerTarget(int bank, int slot)
+{
+    using namespace vortex::sequencer;
+    if (!juce::isPositiveAndBelow(bank, bankCount) || !juce::isPositiveAndBelow(slot, targetSlotCount)) return;
+    {
+        const juce::ScopedLock lock(midiStateLock);
+        setSequencerTargetValue(targetParameterId(slot, bank), 0.0f);
+    }
+    updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+}
+
+void VortexAudioProcessor::randomiseSequencerTargets(int bank)
+{
+    using namespace vortex::sequencer;
+    if (!juce::isPositiveAndBelow(bank, bankCount)) return;
+    {
+        const juce::ScopedLock lock(midiStateLock);
+        const auto layout = sequencerTargetLayout();
+        if (!layout.valid()) return;
+        juce::Random random;
+        const auto replacement = layout.randomBank(bank, [&random](int count) { return random.nextInt(count); });
+        // Clear the whole edited bank before reassigning, so slot permutations cannot duplicate targets.
+        for (int slot = 0; slot < targetSlotCount; ++slot)
+            setSequencerTargetValue(targetParameterId(slot, bank), 0.0f);
+        for (int slot = 0; slot < targetSlotCount; ++slot)
+        {
+            setSequencerTargetValue(targetEnabledParameterId(slot, bank), random.nextBool() ? 1.0f : 0.0f);
+            setSequencerTargetValue(targetDepthParameterId(slot, bank), random.nextFloat());
+            setSequencerTargetValue(targetParameterId(slot, bank), static_cast<float>(replacement[static_cast<size_t>(slot)]));
+        }
+    }
+    updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+}
+
 bool VortexAudioProcessor::isSequencerTargetAssigned(int targetChoice) const noexcept
+{ return assignedSequencerBank(targetChoice) >= 0; }
+float VortexAudioProcessor::applySequencerFrames(int targetChoice, float baseValue,
+    const std::array<vortex::sequencer::ModulationFrame, vortex::sequencer::bankCount>& frames) const noexcept
 {
-    if (targetChoice <= 0)
-        return false;
-    for (size_t slot = 0; slot < raw.sequencerTargets.size(); ++slot)
-        if (load(raw.sequencerTargetEnabled[slot]) >= 0.5f
-            && static_cast<int>(std::lround(load(raw.sequencerTargets[slot])))
-                   == targetChoice)
-            return true;
-    return false;
+    if (targetChoice <= 0 || targetChoice > static_cast<int>(sequencerTargetParameters.size())) return baseValue;
+    auto* parameter = sequencerTargetParameters[static_cast<size_t>(targetChoice - 1)];
+    if (parameter == nullptr) return baseValue;
+    bool assigned = false;
+    for (const auto& frame : frames) assigned = assigned || frame[static_cast<size_t>(targetChoice)].assigned;
+    auto& animated = sequencerAnimatedNormalised[static_cast<size_t>(targetChoice - 1)];
+    if (!assigned) { animated.store(-1.0f, std::memory_order_relaxed); return baseValue; }
+    const float base = juce::jlimit(0.0f, 1.0f, parameter->convertTo0to1(baseValue));
+    const float value = vortex::sequencer::combineModulation(base, frames, targetChoice);
+    animated.store(value, std::memory_order_relaxed);
+    return parameter->convertFrom0to1(value);
 }
-
-float VortexAudioProcessor::sequencerTargetDepth(int targetChoice) const noexcept
-{
-    if (targetChoice <= 0)
-        return 1.0f;
-    for (size_t slot = 0; slot < raw.sequencerTargets.size(); ++slot)
-        if (load(raw.sequencerTargetEnabled[slot]) >= 0.5f
-            && static_cast<int>(std::lround(load(raw.sequencerTargets[slot])))
-                   == targetChoice)
-            return juce::jlimit(
-                0.0f, 1.0f, load(raw.sequencerTargetDepth[slot]));
-    return 1.0f;
-}
-
-float VortexAudioProcessor::sequencerModulatedValue(
-    int targetChoice, float baseValue, float canonicalSequenceValue,
-    bool bipolar, bool unipolarNegative,
-    juce::RangedAudioParameter* valueParameter) const noexcept
-{
-    if (! isSequencerTargetAssigned(targetChoice)
-        || targetChoice > static_cast<int>(sequencerTargetParameters.size()))
-        return baseValue;
-    auto* parameter = valueParameter != nullptr
-        ? valueParameter
-        : sequencerTargetParameters[static_cast<size_t>(targetChoice - 1)];
-    if (parameter == nullptr)
-        return baseValue;
-
-    canonicalSequenceValue = vortex::sequencer::applyTargetDepth(
-        canonicalSequenceValue, bipolar, sequencerTargetDepth(targetChoice));
-    const float baseNormalised = juce::jlimit(
-        0.0f, 1.0f, parameter->convertTo0to1(baseValue));
-    float modulatedNormalised = baseNormalised;
-    if (bipolar)
-    {
-        const float deviation = 2.0f * canonicalSequenceValue - 1.0f;
-        const float radius = juce::jmin(
-            baseNormalised, 1.0f - baseNormalised);
-        modulatedNormalised = baseNormalised + deviation * radius;
-    }
-    else
-    {
-        const float amount = juce::jlimit(
-            0.0f, 1.0f, 2.0f * canonicalSequenceValue - 1.0f);
-        modulatedNormalised = unipolarNegative
-            ? baseNormalised - amount * baseNormalised
-            : baseNormalised + amount * (1.0f - baseNormalised);
-    }
-    modulatedNormalised = juce::jlimit(
-        0.0f, 1.0f, modulatedNormalised);
-    sequencerAnimatedNormalised[static_cast<size_t>(targetChoice - 1)].store(
-        modulatedNormalised, std::memory_order_relaxed);
-    return parameter->convertFrom0to1(modulatedNormalised);
-}
-
-std::optional<float> VortexAudioProcessor::getSequencerAnimatedNormalised(
-    const juce::String& parameterId) const noexcept
+std::optional<float> VortexAudioProcessor::getSequencerAnimatedNormalised(const juce::String& parameterId) const noexcept
 {
     const int choice = vortex::sequencer::targetChoiceForParameter(parameterId);
-    if (choice <= 0
-        || choice > static_cast<int>(sequencerAnimatedNormalised.size())
-        || load(raw.sequencerEnabled) < 0.5f
-        || (static_cast<int>(std::lround(load(raw.sequencerDirection)))
-                == static_cast<int>(vortex::sequencer::Direction::once)
-            && activeSequencerStep.load(std::memory_order_relaxed) < 0)
-        || load(raw.bypass) >= 0.5f
-        || ! isSequencerTargetAssigned(choice))
-        return std::nullopt;
-    const float value = sequencerAnimatedNormalised[
-        static_cast<size_t>(choice - 1)].load(std::memory_order_relaxed);
-    if (! std::isfinite(value) || value < 0.0f)
-        return std::nullopt;
+    if (choice <= 0 || choice > static_cast<int>(sequencerAnimatedNormalised.size())
+        || load(masterSequencerEnabled) < 0.5f || !isSequencerTargetAssigned(choice)) return std::nullopt;
+    const float value = sequencerAnimatedNormalised[static_cast<size_t>(choice - 1)].load(std::memory_order_relaxed);
+    if (!std::isfinite(value) || value < 0.0f) return std::nullopt;
     return juce::jlimit(0.0f, 1.0f, value);
 }
 
@@ -1489,21 +1558,26 @@ void VortexAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     for (size_t e = 0; e < effectEnabledValues.size(); ++e)
         resetSmoother(effectEnabledValues[e],
             load(enabledValues[e]) >= 0.5f ? 1.0f : 0.0f);
-    sequencerFreePhase = 0.0;
-    sequencerHeldNotes = 0;
-    sequencerOnceRunning = false;
-    previousSequencerCanonical = 1.0f;
-    sequencerGateGain = 1.0f;
+    bankClocks = {};
+    previousFrames = {};
+    sequencerDisplaySteps.store(0, std::memory_order_relaxed);
+    sequencerGateEnvelopes.reset();
 }
 
 void VortexAudioProcessor::releaseResources()
 {
-    activeSequencerStep.store(-1, std::memory_order_relaxed);
+    sequencerDisplaySteps.store(0, std::memory_order_relaxed);
 }
 
 float VortexAudioProcessor::sanitiseSample(float sample, float limit) noexcept
 {
     return std::isfinite(sample) ? juce::jlimit(-limit, limit, sample) : 0.0f;
+}
+
+void VortexAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    captureMidiCC(midi);
+    juce::AudioProcessor::processBlockBypassed(buffer, midi);
 }
 
 void VortexAudioProcessor::processBlock(
@@ -1523,165 +1597,212 @@ void VortexAudioProcessor::processBlock(
     if (pendingProcessingReset.exchange(false, std::memory_order_acq_rel))
         resetEffectState();
 
-    const bool sequenceEnabled = load(raw.sequencerEnabled) >= 0.5f;
-    const bool hostSync = load(raw.sequencerHostSync) >= 0.5f;
-    const auto direction = static_cast<vortex::sequencer::Direction>(
-        juce::jlimit(0, 5, static_cast<int>(std::lround(
-            load(raw.sequencerDirection)))));
-
-    juce::Optional<juce::AudioPlayHead::PositionInfo> hostPosition;
-    if (sequenceEnabled && hostSync
-        && direction != vortex::sequencer::Direction::played)
-        if (auto* playhead = getPlayHead())
-            hostPosition = playhead->getPosition();
-    double bpm = 120.0;
-    if (hostPosition.hasValue())
-        if (const auto hostBpm = hostPosition->getBpm())
-            if (std::isfinite(*hostBpm) && *hostBpm > 0.0)
-                bpm = juce::jlimit(10.0, 1000.0, *hostBpm);
-
-    const bool onceMode = direction == vortex::sequencer::Direction::once;
-    int onceTriggerOffset = 0;
-    bool phraseTriggered = false;
-    if (! sequenceEnabled || ! onceMode)
-        sequencerOnceRunning = false;
-    if (sequenceEnabled && onceMode)
+    using namespace vortex::sequencer;
+    const bool masterEnabled = load(masterSequencerEnabled) >= 0.5f;
+    const int gateMode = juce::jlimit(
+        0, 3, juce::roundToInt(load(raw.sequencerGateMode)));
+    const bool gateEnabled = gateMode != 3;
+    struct GateClock { bool enabled = false, once = false, running = false; double phase = 0.0, increment = 0.0; int length = 32, first = 0, last = 31; Direction direction = Direction::loop; } gateClock;
+    std::array<int, bankCount> displaySteps { -1, -1, -1 };
+    // Snapshot all slot choices once per block, including disabled banks/targets.
+    // Even if a host writes a structural choice directly, only one owner may modulate.
+    const auto targetLayout = masterEnabled ? sequencerTargetLayout() : TargetLayout {};
+    const auto owners = targetLayout.owners();
+    auto priorFrames = previousFrames;
+    for (int bank = 0; bank < bankCount; ++bank)
+        if (!masterEnabled || load(bankPointers(bank).sequencerEnabled) < 0.5f) priorFrames[static_cast<size_t>(bank)] = {};
+    // Discard a previous-block modulation sample if its target has moved or been removed.
+    for (int bank = 0; bank < bankCount; ++bank)
+        for (size_t choice = 1; choice < owners.size(); ++choice)
+            if (priorFrames[static_cast<size_t>(bank)][choice].assigned && owners[choice].bank != bank)
+                priorFrames[static_cast<size_t>(bank)][choice] = {};
+    std::array<ModulationFrame, bankCount> frames {};
+    for (int bank = 0; bank < bankCount; ++bank)
     {
-        for (const auto metadata : midi)
-            if (metadata.getMessage().isNoteOn())
-            {
-                phraseTriggered = true;
-                onceTriggerOffset = juce::jlimit(0, sampleCount - 1, metadata.samplePosition);
-            }
-        if (phraseTriggered)
+        const auto& bankRaw = bankPointers(bank);
+        auto& clock = bankClocks[static_cast<size_t>(bank)];
+        const bool sequenceEnabled = masterEnabled && load(bankRaw.sequencerEnabled) >= 0.5f;
+        // Bank 1 supplies the shared Gate clock even with modulation disabled.
+        const bool clockEnabled = sequenceEnabled || (bank == 0 && gateEnabled);
+        if (!clockEnabled)
         {
-            sequencerOnceRunning = true;
-            previousSequencerCanonical = 0.5f;
+            clock.heldNotes = 0; clock.onceRunning = false;
+            continue;
         }
-    }
-    if (sequenceEnabled && direction == vortex::sequencer::Direction::played)
-    {
-        for (const auto metadata : midi)
+        const bool hostSync = load(bankRaw.sequencerHostSync) >= 0.5f;
+        const auto direction = static_cast<vortex::sequencer::Direction>(
+            juce::jlimit(0, 5, static_cast<int>(std::lround(
+                load(bankRaw.sequencerDirection)))));
+
+        juce::Optional<juce::AudioPlayHead::PositionInfo> hostPosition;
+        if (clockEnabled && hostSync
+            && direction != vortex::sequencer::Direction::played)
+            if (auto* playhead = getPlayHead())
+                hostPosition = playhead->getPosition();
+        double bpm = 120.0;
+        if (hostPosition.hasValue())
+            if (const auto hostBpm = hostPosition->getBpm())
+                if (std::isfinite(*hostBpm) && *hostBpm > 0.0)
+                    bpm = juce::jlimit(10.0, 1000.0, *hostBpm);
+
+        const bool onceMode = direction == vortex::sequencer::Direction::once;
+        int onceTriggerOffset = 0;
+        bool phraseTriggered = false;
+        if (! onceMode)
+            clock.onceRunning = false;
+        if (clockEnabled && onceMode)
         {
-            const auto message = metadata.getMessage();
-            if (message.isNoteOn())
-            {
-                if (sequencerHeldNotes == 0)
+            for (const auto metadata : midi)
+                if (metadata.getMessage().isNoteOn())
+                {
                     phraseTriggered = true;
-                ++sequencerHeldNotes;
-            }
-            else if (message.isNoteOff())
-                sequencerHeldNotes = juce::jmax(0, sequencerHeldNotes - 1);
-            else if (message.isAllNotesOff() || message.isAllSoundOff())
-                sequencerHeldNotes = 0;
-        }
-    }
-    else
-        sequencerHeldNotes = 0;
-
-    std::array<float, vortex::sequencer::stepCount> steps {};
-    float sequenceMinimum = 1.0f;
-    float sequenceMaximum = 0.0f;
-    for (int step = 0; step < vortex::sequencer::stepCount; ++step)
-    {
-        const auto index = static_cast<size_t>(step);
-        steps[index] = juce::jlimit(
-            0.0f, 1.0f, load(raw.sequencerSteps[index]));
-        sequenceMinimum = juce::jmin(sequenceMinimum, steps[index]);
-        sequenceMaximum = juce::jmax(sequenceMaximum, steps[index]);
-    }
-    const bool bipolar = load(raw.sequencerBipolar) >= 0.5f;
-    const bool unipolarNegative = ! bipolar
-        && load(raw.sequencerUnipolarNegative) >= 0.5f;
-    const bool sequenceModulating = sequenceEnabled && (! onceMode || sequencerOnceRunning);
-    const auto modulatedPrevious = [this, sequenceModulating, bipolar,
-                                    unipolarNegative](
-        int target, const std::atomic<float>* parameter)
-    {
-        const float base = load(parameter);
-        return sequenceModulating
-            ? sequencerModulatedValue(target, base,
-                previousSequencerCanonical, bipolar, unipolarNegative)
-            : base;
-    };
-    const float peak = juce::jlimit(-1.0f, 1.0f, modulatedPrevious(
-        vortex::sequencer::sequencerDepthTargetChoice, raw.sequencerPeak));
-    const float move = juce::jlimit(-1.0f, 1.0f, modulatedPrevious(
-        vortex::sequencer::sequencerOffsetTargetChoice, raw.sequencerMove));
-    if (sequenceEnabled
-        && (std::abs(peak) > 0.000001f || std::abs(move) > 0.000001f))
-        for (auto& value : steps)
-            value = vortex::sequencer::applyDepthOffset(
-                value, sequenceMinimum, sequenceMaximum,
-                peak, move, bipolar);
-
-    const int rate = juce::jlimit(
-        0, vortex::sequencer::rateChoiceCount - 1,
-        static_cast<int>(std::lround(load(raw.sequencerRate))));
-    const double beatsPerStep = vortex::sequencer::beatsForRate(rate);
-    const double phaseIncrement = bpm / (
-        60.0 * beatsPerStep * currentSampleRate);
-    if (phraseTriggered)
-        sequencerFreePhase = onceMode ? -static_cast<double>(onceTriggerOffset) * phaseIncrement : 0.0;
-    double gatePhaseAtBlockStart = sequencerFreePhase;
-    double sequencePhase = sequencerFreePhase
-        + 0.5 * static_cast<double>(sampleCount) * phaseIncrement;
-    if (sequenceEnabled && hostSync
-        && direction != vortex::sequencer::Direction::played && ! onceMode
-        && hostPosition.hasValue())
-        if (const auto ppq = hostPosition->getPpqPosition())
-            if (std::isfinite(*ppq))
+                    onceTriggerOffset = juce::jlimit(0, sampleCount - 1, metadata.samplePosition);
+                }
+            if (phraseTriggered)
             {
-                sequencePhase = *ppq / beatsPerStep;
-                gatePhaseAtBlockStart = sequencePhase;
+                clock.onceRunning = true;
             }
-    if (sequenceModulating)
-        sequencerFreePhase += static_cast<double>(sampleCount) * phaseIncrement;
-    if (! onceMode && sequencerFreePhase > 1048576.0)
-        sequencerFreePhase = std::fmod(
-            sequencerFreePhase,
-            static_cast<double>(vortex::sequencer::stepCount * 8));
+        }
+        if (clockEnabled && direction == vortex::sequencer::Direction::played)
+        {
+            for (const auto metadata : midi)
+            {
+                const auto message = metadata.getMessage();
+                if (message.isNoteOn())
+                {
+                    if (clock.heldNotes == 0)
+                        phraseTriggered = true;
+                    ++clock.heldNotes;
+                }
+                else if (message.isNoteOff())
+                    clock.heldNotes = juce::jmax(0, clock.heldNotes - 1);
+                else if (message.isAllNotesOff() || message.isAllSoundOff())
+                    clock.heldNotes = 0;
+            }
+        }
+        else
+            clock.heldNotes = 0;
 
-    const int firstStep = juce::jlimit(
-        1, vortex::sequencer::stepCount - 1,
-        static_cast<int>(std::lround(modulatedPrevious(
-            vortex::sequencer::sequencerStartTargetChoice,
-            raw.sequencerStart)))) - 1;
-    const int lastStep = juce::jlimit(
-        firstStep + 2, vortex::sequencer::stepCount,
-        static_cast<int>(std::lround(modulatedPrevious(
-            vortex::sequencer::sequencerEndTargetChoice,
-            raw.sequencerEnd)))) - 1;
-    const float attack = juce::jlimit(0.0f, 1.0f, modulatedPrevious(
-        vortex::sequencer::sequencerAttackTargetChoice, raw.sequencerAttack));
-    const float release = juce::jlimit(0.0f, 1.0f, modulatedPrevious(
-        vortex::sequencer::sequencerReleaseTargetChoice,
-        raw.sequencerRelease));
-    const int onceLength = lastStep - firstStep + 1;
-    const bool onceBlockRunning = onceMode && sequencerOnceRunning;
-    const bool sequenceActive = sequenceEnabled && (! onceMode ||
-        (onceBlockRunning && vortex::sequencer::oncePhaseActive(sequencePhase, onceLength)));
-    if (onceBlockRunning && sequencerFreePhase >= onceLength)
-        sequencerOnceRunning = false;
-    int activeStep = -1;
-    float canonical = onceMode ? 0.5f : 1.0f;
-    if (sequenceActive)
-        canonical = vortex::sequencer::evaluate(
-            steps, sequencePhase, firstStep, lastStep, direction,
-            attack, release, &activeStep);
-    previousSequencerCanonical = canonical;
-    activeSequencerStep.store(activeStep, std::memory_order_relaxed);
+        std::array<float, vortex::sequencer::stepCount> steps {};
+        const bool bipolar = sequenceEnabled && load(bankRaw.sequencerBipolar) >= 0.5f;
+        const bool unipolarNegative = sequenceEnabled && ! bipolar
+            && load(bankRaw.sequencerUnipolarNegative) >= 0.5f;
+        const bool sequenceModulating = sequenceEnabled && (! onceMode || clock.onceRunning);
+        const auto modulatedPrevious = [this, bank, sequenceModulating, &priorFrames](int target, const std::atomic<float>* parameter)
+        {
+            const float base = load(parameter);
+            return sequenceModulating ? applySequencerFrames(vortex::sequencer::bankControlChoice(target, bank), base, priorFrames) : base;
+        };
+        if (sequenceEnabled)
+        {
+            float sequenceMinimum = 1.0f;
+            float sequenceMaximum = 0.0f;
+            for (int step = 0; step < vortex::sequencer::stepCount; ++step)
+            {
+                const auto index = static_cast<size_t>(step);
+                steps[index] = juce::jlimit(
+                    0.0f, 1.0f, load(bankRaw.sequencerSteps[index]));
+                sequenceMinimum = juce::jmin(sequenceMinimum, steps[index]);
+                sequenceMaximum = juce::jmax(sequenceMaximum, steps[index]);
+            }
+            const float peak = juce::jlimit(-1.0f, 1.0f, modulatedPrevious(
+                vortex::sequencer::sequencerDepthTargetChoice, bankRaw.sequencerPeak));
+            const float move = juce::jlimit(-1.0f, 1.0f, modulatedPrevious(
+                vortex::sequencer::sequencerOffsetTargetChoice, bankRaw.sequencerMove));
+            if (std::abs(peak) > 0.000001f || std::abs(move) > 0.000001f)
+                for (auto& value : steps)
+                    value = vortex::sequencer::applyDepthOffset(
+                        value, sequenceMinimum, sequenceMaximum,
+                        peak, move, bipolar);
+        }
 
-    const auto sequenced = [this, sequenceActive, canonical, bipolar,
-                            unipolarNegative](
-        int target, const std::atomic<float>* parameter)
+        const int rate = juce::jlimit(
+            0, vortex::sequencer::rateChoiceCount - 1,
+            static_cast<int>(std::lround(load(bankRaw.sequencerRate))));
+        const double beatsPerStep = vortex::sequencer::beatsForRate(rate);
+        const double phaseIncrement = bpm / (
+            60.0 * beatsPerStep * currentSampleRate);
+        if (phraseTriggered)
+            clock.freePhase = onceMode ? -static_cast<double>(onceTriggerOffset) * phaseIncrement : 0.0;
+        double clockPhaseAtBlockStart = clock.freePhase;
+        double sequencePhase = clock.freePhase
+            + 0.5 * static_cast<double>(sampleCount) * phaseIncrement;
+        if (clockEnabled && hostSync
+            && direction != vortex::sequencer::Direction::played && ! onceMode
+            && hostPosition.hasValue())
+            if (const auto ppq = hostPosition->getPpqPosition())
+                if (std::isfinite(*ppq))
+                {
+                    sequencePhase = *ppq / beatsPerStep;
+                    clockPhaseAtBlockStart = sequencePhase;
+                }
+        if (clockEnabled && (! onceMode || clock.onceRunning))
+            clock.freePhase += static_cast<double>(sampleCount) * phaseIncrement;
+        if (! onceMode && clock.freePhase > 1048576.0)
+            clock.freePhase = std::fmod(
+                clock.freePhase,
+                static_cast<double>(vortex::sequencer::stepCount * 8));
+
+        const int firstStep = juce::jlimit(
+            1, vortex::sequencer::stepCount - 1,
+            static_cast<int>(std::lround(modulatedPrevious(
+                vortex::sequencer::sequencerStartTargetChoice,
+                bankRaw.sequencerStart)))) - 1;
+        const int lastStep = juce::jlimit(
+            firstStep + 2, vortex::sequencer::stepCount,
+            static_cast<int>(std::lround(modulatedPrevious(
+                vortex::sequencer::sequencerEndTargetChoice,
+                bankRaw.sequencerEnd)))) - 1;
+        const float attack = juce::jlimit(0.0f, 1.0f, modulatedPrevious(
+            vortex::sequencer::sequencerAttackTargetChoice, bankRaw.sequencerAttack));
+        const float release = juce::jlimit(0.0f, 1.0f, modulatedPrevious(
+            vortex::sequencer::sequencerReleaseTargetChoice,
+            bankRaw.sequencerRelease));
+        const int onceLength = lastStep - firstStep + 1;
+        const bool onceBlockRunning = onceMode && clock.onceRunning;
+        const bool sequenceActive = sequenceEnabled && (! onceMode ||
+            (onceBlockRunning && vortex::sequencer::oncePhaseActive(sequencePhase, onceLength)));
+        if (onceBlockRunning && clock.freePhase >= onceLength)
+            clock.onceRunning = false;
+        float canonical = onceMode ? 0.5f : 1.0f;
+        if (sequenceActive)
+            canonical = vortex::sequencer::evaluate(steps, sequencePhase, firstStep, lastStep, direction, attack, release);
+        auto& frame = frames[static_cast<size_t>(bank)];
+        if (sequenceActive)
+            for (size_t slot = 0; slot < bankRaw.sequencerTargets.size(); ++slot)
+            {
+                if (load(bankRaw.sequencerTargetEnabled[slot]) < 0.5f) continue;
+                const int choice = targetLayout.choices[static_cast<size_t>(bank)][slot];
+                if (!TargetLayout::validChoice(choice)) continue;
+                if (!(owners[static_cast<size_t>(choice)] == dca::targetOwnership::Location { bank, static_cast<int>(slot) })) continue;
+                auto& destination = frame[static_cast<size_t>(choice)];
+                if (destination.assigned) continue;
+                float value = canonical;
+                const float phase = load(bankRaw.sequencerTargetPhase[slot]);
+                if (phase > 0.0f && phase < 1.0f)
+                    value = vortex::sequencer::evaluate(steps, vortex::sequencer::phaseWithTargetOffset(sequencePhase, onceLength, direction, phase), firstStep, lastStep, direction, attack, release);
+                destination = { value, load(bankRaw.sequencerTargetDepth[slot]), true, bipolar, unipolarNegative };
+            }
+        // Display every bank at the final sample, like Gate, independently of
+        // the block-rate modulation evaluation. Each bank retains its own clock.
+        const double displayPhase = clockPhaseAtBlockStart
+            + static_cast<double>(sampleCount - 1) * phaseIncrement;
+        displaySteps[static_cast<size_t>(bank)] = sequenceEnabled && (! onceMode || (onceBlockRunning
+            && vortex::sequencer::oncePhaseActive(displayPhase, onceLength)))
+            ? firstStep + vortex::sequencer::positionForPhase(displayPhase, onceLength, direction).current
+            : -1;
+        if (bank == 0)
+            gateClock = { gateEnabled, onceMode, onceBlockRunning, clockPhaseAtBlockStart, phaseIncrement, onceLength, firstStep, lastStep, direction };
+    }
+    previousFrames = frames;
+    for (size_t target = 1; target <= sequencerAnimatedNormalised.size(); ++target)
     {
-        const float base = load(parameter);
-        return sequenceActive
-            ? sequencerModulatedValue(target, base, canonical,
-                bipolar, unipolarNegative)
-            : base;
-    };
+        bool assigned = false;
+        for (const auto& frame : frames) assigned = assigned || frame[target].assigned;
+        if (!assigned) sequencerAnimatedNormalised[target - 1].store(-1.0f, std::memory_order_relaxed);
+    }
+    const auto sequenced = [this, &frames](int target, const std::atomic<float>* parameter)
+    { return applySequencerFrames(target, load(parameter), frames); };
     bool expansionActive = false;
     for (int e=0; e<vortex::expansion::engineCount; ++e)
     {
@@ -1698,7 +1819,7 @@ void VortexAudioProcessor::processBlock(
     }
     // Obtain rhythm timing independently of sequencer host-sync settings.
     // Never alter the original sequencer clock or its fallback tempo.
-    auto rhythmPosition=hostPosition;
+    juce::Optional<juce::AudioPlayHead::PositionInfo> rhythmPosition;
     const bool rhythmActive=expansionParameters[7].gain.getCurrentValue()>0.0f || expansionParameters[7].gain.getTargetValue()>0.0f
         || expansionParameters[8].gain.getCurrentValue()>0.0f || expansionParameters[8].gain.getTargetValue()>0.0f;
     if(rhythmActive && !rhythmPosition.hasValue())
@@ -1829,20 +1950,27 @@ void VortexAudioProcessor::processBlock(
 
     std::array<vortex::sequencer::GateStepMode,
                vortex::sequencer::stepCount> gateSteps {};
-    for (int step = 0; step < vortex::sequencer::stepCount; ++step)
-        gateSteps[static_cast<size_t>(step)] =
-            vortex::sequencer::gateStepModeFromChoice(
-                load(raw.sequencerGateSteps[static_cast<size_t>(step)]));
+    if (gateEnabled)
+        for (int step = 0; step < vortex::sequencer::stepCount; ++step)
+            gateSteps[static_cast<size_t>(step)] =
+                vortex::sequencer::gateStepModeFromChoice(
+                    load(raw.sequencerGateSteps[static_cast<size_t>(step)]));
     const float shortLength = juce::jlimit(0.10f, 0.60f, sequenced(
         vortex::sequencer::sequencerGateShortTargetChoice,
         raw.sequencerGateShortLength));
     const float longLength = juce::jlimit(0.65f, 0.95f, sequenced(
         vortex::sequencer::sequencerGateLongTargetChoice,
         raw.sequencerGateLongLength));
-    const int gateMode = juce::jlimit(
-        0, 3, juce::roundToInt(load(raw.sequencerGateMode)));
-    const float gateSmoothing = 1.0f - std::exp(
-        -1.0f / static_cast<float>(0.002 * currentSampleRate));
+    const bool gateProcessing = gateEnabled || !sequencerGateEnvelopes.open();
+    const double gateAttack = gateProcessing ? vortex::sequencer::gateSmoothingCoefficient(
+        juce::jlimit(1.0f, 100.0f, sequenced(vortex::sequencer::sequencerGateAttackTargetChoice,
+            raw.sequencerGateAttack)), currentSampleRate) : 0.0f;
+    const double gateRelease = gateProcessing ? vortex::sequencer::gateSmoothingCoefficient(
+        juce::jlimit(1.0f, 100.0f, sequenced(vortex::sequencer::sequencerGateReleaseTargetChoice,
+            raw.sequencerGateRelease)), currentSampleRate) : 0.0f;
+    int gateActiveStep = -1;
+
+
     // Moderate Doubler-only wet boost. Dry input and other engines are unchanged.
     constexpr float doublerWetGain = 1.3335214f; // +2.5 dB
 
@@ -1907,28 +2035,29 @@ void VortexAudioProcessor::processBlock(
         const float dryL = left[sample];
         const float dryR = right != nullptr ? right[sample] : dryL;
         float gateTarget = 1.0f;
-        if (sequenceEnabled && gateMode != 3 && (! onceMode || (onceBlockRunning
-            && vortex::sequencer::oncePhaseActive(gatePhaseAtBlockStart
-                + static_cast<double>(sample) * phaseIncrement, onceLength))))
+        if (gateEnabled)
         {
-            const auto position = vortex::sequencer::positionForPhase(
-                gatePhaseAtBlockStart
-                    + static_cast<double>(sample) * phaseIncrement,
-                lastStep - firstStep + 1, direction);
-            gateTarget = vortex::sequencer::gateStepTarget(
-                gateSteps[static_cast<size_t>(firstStep + position.current)],
-                position.fraction, shortLength, longLength);
+            gateActiveStep = -1;
+            if (gateClock.enabled && (! gateClock.once || (gateClock.running
+                && vortex::sequencer::oncePhaseActive(gateClock.phase
+                    + static_cast<double>(sample) * gateClock.increment, gateClock.length))))
+            {
+                const auto position = vortex::sequencer::positionForPhase(
+                    gateClock.phase
+                        + static_cast<double>(sample) * gateClock.increment,
+                    gateClock.last - gateClock.first + 1, gateClock.direction);
+                gateActiveStep = gateClock.first + position.current;
+                gateTarget = vortex::sequencer::gateStepTarget(
+                    gateSteps[static_cast<size_t>(gateActiveStep)],
+                    position.fraction, shortLength, longLength);
+            }
         }
-        sequencerGateGain += gateSmoothing
-            * (gateTarget - sequencerGateGain);
-        sequencerGateGain = juce::jlimit(
-            0.0f, 1.0f, sequencerGateGain);
+        const auto gateGains = gateProcessing
+            ? sequencerGateEnvelopes.advance(gateMode, gateTarget, gateAttack, gateRelease)
+            : std::array<float, 3> { 1.0f, 1.0f, 1.0f };
 
-        // INPUT mode gates only the original dry path. Keep the input
-        // feeding all four effects independent so their tails continue.
-        const float dryGate = gateMode == 0 ? sequencerGateGain : 1.0f;
-        const float effectInputL = dryL;
-        const float effectInputR = dryR;
+        float effectInputL = dryL * gateGains[0];
+        float effectInputR = dryR * gateGains[0];
         // Every continuously variable control moves at sample rate, not once per block.
         const float chorusRate = chorusRateValue.getNextValue();
         const float chorusLfoShape = chorusLfoShapeValue.getNextValue();
@@ -2582,7 +2711,6 @@ void VortexAudioProcessor::processBlock(
         float wetL = 0.0f, wetR = 0.0f;
         // INPUT gate still affects the dry path only. When a wet insert is
         // active, its dry-source wet-bus fallback is an effect input.
-        const float wetFallbackGate = dryGate + (*std::max_element(insertGains.begin(),insertGains.end()))*(1.0f-dryGate);
         for (int channel = 0; channel < activeChannels; ++channel)
         {
             const size_t c = static_cast<size_t>(channel);
@@ -2597,8 +2725,7 @@ void VortexAudioProcessor::processBlock(
                 + effectGains[1] * engineLevels[1] * phaserSamples[c]
                 + effectGains[2] * engineLevels[2] * flangerSamples[c]
                 + effectGains[3] * engineLevels[3] * doublerSamples[c]
-                // INPUT gating covers the dry fallback when no insert is active.
-                + juce::jmax(0.0f, 1.0f - enabledSum) * input * wetFallbackGate)
+                + juce::jmax(0.0f, 1.0f - enabledSum) * input)
                     / juce::jmax(1.0f, enabledSum);
             const float wet = expandedGain <= 0.0f ? manualWet :
                 (effectGains[0] * engineLevels[0] * chorusSamples[c]
@@ -2606,7 +2733,7 @@ void VortexAudioProcessor::processBlock(
                  + effectGains[2] * engineLevels[2] * flangerSamples[c]
                  + effectGains[3] * engineLevels[3] * doublerSamples[c]
                  + expandedWet[c]
-                 + juce::jmax(0.0f, 1.0f - enabledSum - expandedGain) * input * wetFallbackGate)
+                 + juce::jmax(0.0f, 1.0f - enabledSum - expandedGain) * input)
                 / juce::jmax(1.0f, enabledSum + expandedGain);
             if (channel == 0) wetL = wet;
             else wetR = wet;
@@ -2686,26 +2813,25 @@ void VortexAudioProcessor::processBlock(
                 advancePhase(doublerVoiceDetunePhases[v],
                     1.0f / voiceDetuneCycleSeconds[v]);
             }
-        if (gateMode == 1)
-        {
-            wetL *= sequencerGateGain;
-            wetR *= sequencerGateGain;
-        }
+        wetL *= gateGains[1];
+        wetR *= gateGains[1];
         const float mix = mixValue.getNextValue();
         const float gain = outputGainValue.getNextValue();
-        float processedL = gain * (dryL * dryGate * (1.0f - mix) + wetL * mix);
-        float processedR = gain * (dryR * dryGate * (1.0f - mix) + wetR * mix);
-        if (gateMode == 2)
-        {
-            processedL *= sequencerGateGain;
-            processedR *= sequencerGateGain;
-        }
+        float processedL = gain * (dryL * (1.0f - mix) + wetL * mix);
+        float processedR = gain * (dryR * (1.0f - mix) + wetR * mix);
+        processedL *= gateGains[2];
+        processedR *= gateGains[2];
         left[sample] = sanitiseSample(
             processedL + (dryL - processedL) * bypass, 64.0f);
         if (right != nullptr)
             right[sample] = sanitiseSample(
                 processedR + (dryR - processedR) * bypass, 64.0f);
     }
+    // Publish one coherent display snapshot after the final audio sample.
+    std::uint32_t displaySnapshot = static_cast<std::uint32_t>(gateActiveStep + 1) << 18;
+    for (int bank = 0; bank < bankCount; ++bank)
+        displaySnapshot |= static_cast<std::uint32_t>(displaySteps[static_cast<size_t>(bank)] + 1) << (6 * bank);
+    sequencerDisplaySteps.store(displaySnapshot, std::memory_order_relaxed);
     for (int e=0; e<vortex::expansion::engineCount; ++e)
     {
         const auto i=static_cast<size_t>(e);
@@ -2765,7 +2891,6 @@ void VortexAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     state.setProperty("fxLevelPins", static_cast<int>(getLevelPins()), nullptr);
     state.setProperty("instanceGuiZoom", getInstanceZoom(), nullptr);
-    state.setProperty("instanceColourLocked", isColourLocked(), nullptr);
     writeMidiMappingsToState(state);
     if (const auto xml = state.createXml())
         copyXmlToBinary(*xml, destination);
@@ -2777,26 +2902,22 @@ void VortexAudioProcessor::setStateInformation(const void* data, int size)
     if (xml == nullptr || ! xml->hasTagName("VortexParameters"))
         return;
     auto state = juce::ValueTree::fromXml(*xml);
-    if (static_cast<int>(state.getProperty("schemaVersion", 0))
-        != stateSchemaVersion)
+    if (completeCompatibleState(state, true).failed())
         return;
+    if (!validateSequencerTargetState(state)) return;
     const juce::ScopedLock lock(midiStateLock);
     restoreMidiMappingsFromState(state);
-    // Ordinary preset files never include instanceGuiZoom.
-    const int restoredZoom = static_cast<int>(state.getProperty(
-        "instanceGuiZoom", -1));
-    if (restoredZoom >= 75 && restoredZoom <= 300)
-        setInstanceZoom(restoredZoom);
+    const int zoom = static_cast<int>(state.getProperty("instanceGuiZoom", -1));
+    if (zoom >= 75 && zoom <= 300) setInstanceZoom(zoom);
     state.removeProperty("instanceGuiZoom", nullptr);
-    const bool restoredColourLock = static_cast<bool>(
-        state.getProperty("instanceColourLocked", false));
-    state.removeProperty("instanceColourLocked", nullptr);
     setLevelPins(static_cast<vortex::levelPins::Packed>(static_cast<int>(state.getProperty("fxLevelPins", 0))));
     setSavedParameterState(state);
     parameters.replaceState(state);
-    // The explicit per-instance lock state wins over any HSL listeners
-    // triggered by the parameter-state replacement.
-    setColourLocked(restoredColourLock);
+    for (int bank = 0; bank < vortex::sequencer::bankCount; ++bank)
+    {
+        selectedWaveforms[static_cast<size_t>(bank)] = juce::jlimit(-1, 13, static_cast<int>(state.getProperty("waveform" + juce::String(bank + 1), 4)));
+        selectedUserSequences[static_cast<size_t>(bank)] = juce::File();
+    }
     pendingProcessingReset.store(true, std::memory_order_release);
 }
 

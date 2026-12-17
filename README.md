@@ -17,7 +17,7 @@
 
 Vortex is a Windows x64 VST3 modulation effect that combines **Chorus, Phaser, Flanger, Vocal Doubler, Ensemble, Rotary, Tremolo, Auto Pan, Vibrato, Dimension, Ring Mod, Stutter and Pumper** in one plug-in. Use an individual effect for traditional modulation, or enable several at once to build layered textures.
 
-Each effect has its own controls, on/off switch, live modulation guide and level, while a shared 32-step parameter sequencer offers more elaborate rhythmic movement.
+Each effect has its own controls, on/off switch, live modulation guide and level, while three independent 32-step parameter sequencers and a shared Gate offer more elaborate rhythmic movement.
 
 The interface is designed for immediate adjustment: the four original effects remain visible together on FX page 1, while pages 2–4 provide the additional engines, and the more powerful modulation and gate tools can be opened when needed. Click the Vortex logo for a zoom menu offering **75% to 300%**, in 25% increments. Manual window resizing is also supported; the selected size is saved for later use.
 
@@ -54,8 +54,9 @@ Credits: Many thanks to Artvera for the logo and background graphics.
 
 ```mermaid
 flowchart TD
-    A[Audio input] --> D[Dry signal / INPUT gate]
-    A --> P[Parallel effects: Chorus, Phaser, Flanger, Doubler, Ensemble, Rotary, Vibrato, Dimension, Ring Mod]
+    A[Audio input] --> D[Dry signal]
+    A --> I[INPUT gate]
+    I --> P[Parallel effects: Chorus, Phaser, Flanger, Doubler, Ensemble, Rotary, Vibrato, Dimension, Ring Mod]
     P --> T[Tremolo]
     T --> N[Auto Pan]
     N --> S[Stutter]
@@ -63,8 +64,9 @@ flowchart TD
     U --> E[Wet signal / EFFECT gate]
     D --> M[Master MIX]
     E --> M
-    M --> G[OUTPUT gate]
-    G --> O[OUT / Audio output]
+    M --> O[OUT]
+    O --> G[OUTPUT gate]
+    G --> Z[Audio output]
 ```
 
 *Only enabled effects process the signal. Gate modes are mutually exclusive; the diagram shows their possible routing positions.*
@@ -159,7 +161,7 @@ For a natural double, start with several voices, moderate Spread and short Timin
 
 Select FX pages 1–4 using the radio group beside the logo. All additional engines start off and have six controls, a power LED, live guide and separate LEVEL on FX 4.
 
-All knobs and power switches are host-automatable. Knobs support MIDI Learn and assignment to any of the 16 sequencer slots (118 available targets). Randomise affects the current page while preserving power, levels and shared controls.
+All knobs and power switches are host-automatable. Knobs support MIDI Learn and assignment to any of the 16 slots in each sequencer (132 available targets). Randomise affects the current page while preserving power, levels and shared controls.
 
 | Engine | Controls and operation |
 |---|---|
@@ -235,13 +237,13 @@ When an effect is switched off, its guide becomes a stationary grey track withou
 
 ### 32-step sequencer
 
-Open the expandable sequencer panel to automate Vortex's controls rhythmically. It provides **32 steps**, up to **16 parameter target slots**, adjustable target depths, host sync or free-run timing, direction, step shapes and gate patterns.
+Open the expandable sequencer panel to automate Vortex's controls rhythmically. It provides **three independent banks**, each with **32 steps**, **16 parameter target slots**, individual target Depth and Phase, host sync or free-run timing, direction and waveforms. The Gate pattern is shared.
 
-1. Switch the sequencer on and choose host sync or a free-running rate. The green LED in the SEQ button controls the same power parameter as the panel ON LED; clicking SEQ itself opens or closes the panel.
+1. Click SEQ to open the panel. The green LED in the SEQ button powers modulation globally. Use the SEQ 1/2/3 radios to choose which bank to edit, and each adjacent green LED to enable that bank. All enabled banks play together. SEQ 1 starts enabled, SEQ 2/3 disabled, with Sine selected in each bank.
 2. Draw a pattern by clicking or dragging vertically in the step grid, scroll to raise or lower a step in any polarity, or choose a waveform preset. Hover or edit a step to see its number and value. Hold Shift before dragging, or while scrolling, for one-fifth sensitivity.
-3. Drag a supported parameter label's `::` assignment handle into a target slot, or select a target in the slot controls.
-4. Enable the target and set its individual depth to decide how strongly the pattern moves that parameter.
-5. Adjust the step range, direction, attack, release, depth and offset to refine the movement. ONCE plays the selected range once per MIDI note-on, then stops modulation and bypasses Gate. DEPTH and OFFSET are bipolar knobs: DEPTH at 0% restores the original curve, -100% contracts toward neutral, and 100% expands every step to full magnitude without rewriting the stored pattern. Both knobs display 0% at centre and one decimal place elsewhere.
+3. Drag a supported parameter label's `::` assignment handle into a target slot, or select a target in the slot controls. Each parameter can belong to only one bank; dropping an owned target onto another bank offers Keep or Move, with its Depth, Phase and enabled state retained.
+4. Enable the target and set its individual Depth to decide how strongly the pattern moves that parameter. Phase offsets the pattern position by 0–360° (360° is equivalent to 0°).
+5. Adjust the step range, direction, attack, release, depth and offset to refine the movement. ONCE plays the selected range once per MIDI note-on, then stops modulation; the shared Gate returns to open when SEQ 1 finishes its one-shot. Forward is the former Loop direction. DEPTH and OFFSET are bipolar knobs: DEPTH at 0% restores the original curve, -100% contracts toward neutral, and 100% expands every step to full magnitude without rewriting the stored pattern. Both knobs display 0% at centre and one decimal place elsewhere.
 
 The sequencer has its **own pattern waveforms**; these are separate from the Chorus, Phaser and Flanger WAVE knobs. Assigned effects can also be adjusted manually. When an effect is switched off, its knobs display the actual editable values rather than frozen sequencer-animated positions.
 
@@ -252,11 +254,11 @@ The sequencer's gate section has four mutually exclusive radio choices: INPUT, E
 | Gate mode | What is gated |
 |---|---|
 | **OFF** | Nothing. The gate pattern has no effect on the sound. |
-| **INPUT** | Only the dry signal; sound feeding the effects continues, so the effect tails can pass through. |
+| **INPUT** | The input to the wet effect bus. The original dry branch remains unaffected; effect tails can continue. |
 | **EFFECT** | Only the combined effected (wet) signal. |
 | **OUTPUT** | Both dry and effected signals together. |
 
-Create a gate pattern with open and closed steps, then choose the routing mode that suits the result. The gate has separate short and long step lengths.
+Create a gate pattern with open and closed steps, then choose the routing mode that suits the result. The Gate has separate SHORT (10–60%) and LONG (65–95%) step lengths, plus GT ATT and GT REL (1–100 ms, default 2 ms). Its two-stage smoothing reduces clicks, including route changes and Gate OFF. Gate uses SEQ 1 timing but runs independently of the master and all three modulation-bank LEDs. Gate OFF does not stop modulation.
 
 ### Presets and sequences
 
@@ -275,22 +277,25 @@ Vortex.vst3
 Vortex_Data/
     Settings/
     Presets/
+        Default/
+            INIT.vortexpreset
     Sequences/
+    Themes/
 ```
 
-The folder is created when needed. `Settings` holds interface settings such as zoom; `Presets` contains full plug-in presets; and `Sequences` stores saved step patterns. Keep `Vortex_Data` with the plug-in when transferring a portable installation.
+The folder is created when needed, including a Default preset folder and factory INIT preset if missing. Existing INIT files are never replaced. `Settings` holds interface settings such as zoom; `Presets` contains full plug-in presets; and `Sequences` stores saved step patterns. Keep `Vortex_Data` with the plug-in when transferring a portable installation.
 
 ### Interface and customisation
 
-- **THEME:** At **0%**, the original vortex image is fully visible across the two backgrounds. Turning toward **50%** fades the image to the plain charcoal surround. From **50% to 100%**, the solid theme colour fades in (aqua by default). The dark effect/knob panels remain opaque throughout. The two background panels retain their separate boundaries and dark gap.
+- **THEME:** At **0%**, the background artwork is fully visible. At **50%**, artwork and the selected two-colour gradient are blended equally; at **100%**, only the gradient is visible. The dark effect/knob panels remain opaque and the surrounds retain their separate boundaries. Middle-click or double-click restores 50%.
 - **Context help:** Move the pointer over a control to read its short explanation at the bottom of the interface.
 - **Bypassed effects:** Their controls stay editable, although the knobs and guides are dimmed.
 
-- **Fine adjustment:** Hold Shift before dragging or while scrolling a rotary or individual sequencer target depth for one-fifth sensitivity. The master and browser MIX display dry as -100%, centre as 0%, and wet as 100%, with the original internal mix range unchanged.
+- **Fine adjustment:** Hold Shift before dragging or while scrolling a rotary or individual sequencer target Depth or Phase for one-fifth sensitivity. The master and browser MIX display dry as -100%, centre as 0%, and wet as 100%, with the original internal mix range unchanged.
 
 - **Middle-click** any supported knob to restore its original INIT/default parameter value. **Left double-click** restores the value in the loaded/saved preset state. Right or middle double-click does not trigger this preset reset.
 - **GUI Zoom:** Click the logo (hand cursor) for the compact GUI Zoom menu, 75–300% in 25% increments. The header displays the current zoom percentage, including custom sizes set by dragging the bottom-right resize handle; a matching menu option is ticked. Click the logo again to dismiss the popup. Ordinary resizing and menu selection affect this DAW instance; **Set as Default** is the only action that changes the global initial zoom in `Vortex_Data/Settings/Settings.ini`.
-- **Theme strip:** Uses a uniform colour across its full width, with maximum opacity at THEME 50%. Its colour also drives sequencer target-depth indicators.
+- **Theme strip:** Uses the selected Right gradient top / colour bar colour at full opacity at all THEME positions, without an outline. Select that role in the Theme Editor to show Hide Bar. The checkbox hides the strip only; the gradient and target Depth/Phase arcs remain unchanged.
 
 #### Theme Editor
 
@@ -298,16 +303,16 @@ Click the gear beside the preset browser to open the component-colour editor. Se
 
 | Action | Function |
 |---|---|
-| **Load** | Browse current-format `.xml` files and nested folders in `Vortex_Data/Themes`. |
+| **Load** | Browse compatible `.xml` files and nested folders in `Vortex_Data/Themes`. |
 | **Save** | Confirm and overwrite the associated theme, or open Save As. |
 | **Save As** | Choose a destination; confirms overwrites. |
-| **Save Default** | Store `Vortex_Data/Settings/Theme.xml` for new instances (user-settings fallback if needed). |
+| **Set as Default** | Store the complete default theme in `Vortex_Data/Settings/Theme.xml` (user-settings fallback if needed). |
 
-The editor follows GUI zoom. The palette and file association survive editor closure and are independent of presets, DAW state, artwork blend and sequencer HSL. Use Vortex-specific themes, which include effect-header, sweep-guide, surround and bar roles.
+The editor follows GUI zoom. All Vortex instances share one active theme, including every component colour, THEME position, Hide Bar and the current named-theme association. Edits and theme selection update other instances. The complete last-used theme is stored in `Vortex_Data/Settings/ActiveTheme.xml` and restored after host restart, independently of DAW projects and sound presets. Named theme files are never silently overwritten; Save or Save As writes them explicitly. Missing fields in older themes use factory defaults (50% blend, visible bar). Use Vortex-specific themes, including effect-header and sweep-guide roles.
 
-#### Sequencer Colour Lock
+#### Sequencer Colours
 
-Click the small padlock beside LUM to save the current HSL as the global default and lock it against subsequent effect-preset loads. Yellow means locked; grey means unlocked. Editing away from the saved HSL unlocks; returning to the saved HSL locks again. The DAW retains each instance's actual HSL and lock state. The independent default lives in `Vortex_Data/Settings/SequencerColour.xml`.
+The global Theme Editor contains Sequencer 1, Sequencer 2 and Sequencer 3 colour roles. The selected bank colour is used for its steps and assigned parameter headings. Gate steps always use Sequencer 1's colour. The old preset HSL controls and colour lock have been removed.
 
 ### MIDI Learn
 
@@ -333,7 +338,7 @@ Assignments operate with the GUI closed. The cursor is an arrow outside the outl
 ### Building from source
 
 1. Place the source files in `_Projects\Vortex` and keep your existing `_Projects\Vortex\Resources` folder intact.
-2. Confirm that `Resources\logo.png` or `Resources\logo.svg` exists. The build embeds `logo.png` if available, otherwise it uses the SVG fallback. Also keep `Resources\vortex_backdrop.png` image; it is embedded during the build.
+2. Confirm that `Resources\logo.png` or `Resources\logo.svg` exists. The build embeds `logo.png` if available, otherwise it uses the SVG fallback. Use `Resources\background.png` for the background; the existing `Resources\vortex_backdrop.png` is supported as a fallback. If neither is available, Vortex displays the gradient.
 3. Double-click `_Projects\Vortex\- Build.bat`.
 4. Read `_Projects\Vortex\Results.log` if the build fails. A successful build writes `dist\Vortex.vst3`.
 
@@ -343,7 +348,7 @@ The build script does **not** install the plug-in automatically. The README scre
 
 | Item | Value |
 |---|---|
-| Current version | **v1.31.1** |
+| Current version | **v1.32.0** |
 | Plug-in format | Windows x64 VST3 audio effect |
 | Company | Dead Channel Audio |
 | Manufacturer / plug-in codes | `sl23` / `vtx1` |
@@ -356,9 +361,9 @@ The build script does **not** install the plug-in automatically. The README scre
 
 ## Testing
 
-The source has undergone static consistency checks, but the **v1.31.1 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
+Standalone C++17/UBSan checks using stand-in JUCE interfaces passed 1,728,000 routed Gate frame comparisons against Template, phase/ownership tests, compatible-state checks, theme persistence and backdrop rendering logic. Actual JUCE UI and audio rendering were not tested. The source has undergone static consistency checks, but the **v1.32.0 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
 
-The current thirteen-engine parameter layout uses state schema 9. Older development preset and DAW state files using schema 8 or earlier are rejected; no migration is supplied. The existing parameter IDs and first 102 sequencer target choices remain unchanged.
+The current thirteen-engine parameter layout uses state schema 10. Compatible schemas 5, 7, 8 and 9 load by stable IDs, with missing keys filled from factory defaults; current saves write complete schema 10. Schema 6 is rejected because its continuous Shape values are incompatible with the later discrete Wave choices. The original 118 target indices are unchanged; bank-control and Gate envelope targets are appended. Legacy duplicate targets retain their first owner; duplicate current-schema assignments are rejected.
 
 ### Release checklist
 

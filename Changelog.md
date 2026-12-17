@@ -1,5 +1,15 @@
 # Vortex — Changelog
 
+## v1.32.0 — Three sequencers, independent Gate and global themes (2026-12-17)
+
+- Port Template v0.1.80's three independent 32-step sequencers, per-target Depth/Phase, bank controls, final Gate envelope, shared clock and final-sample markers; preserve Vortex's 13 effects, movement guides, FX mixer and pinned LEVEL controls.
+- Add exclusive target ownership, Move/Keep confirmation, compatible state completion, compact dropdown arrows, inactive colours and shared Gate attack/release (1–100 ms).
+- Gate INPUT now gates the wet input rather than the dry branch to match Template. EFFECT and OUTPUT use the final click-reduced route envelopes; Gate remains active independently of the modulation banks.
+- Preserve original 118 target IDs and append 14 destinations; current schema 10 loads verified schemas 5, 7, 8 and 9. Schema 6 is incompatible with the discrete Wave choice format. Preserve project-only MIDI maps and saved FX pins.
+- Create Default/INIT from factory values if missing. Preserve existing INIT. Prefer background.png, fallback to existing Vortex artwork; continuous artwork-to-gradient THEME and outline-free independently hideable bar.
+- Share complete active theme across all Vortex instances and host sessions, including THEME position, Hide Bar, all colours and named-file association. Named presets/themes are never overwritten automatically; old theme omissions default to factory values.
+- Standalone C++17/UBSan tests using stand-in JUCE interfaces passed 1,728,000 routed Gate frame comparisons, phase/ownership, compatible-state, theme persistence and backdrop checks. Shared-source, original FX headers/parameter definitions, target-index and source ZIP checks passed. Windows JUCE build, visual checks and DAW/audio tests remain outstanding.
+
 ## v1.31.1 — Pumper zero-time de-click (2026-12-12)
 
 - Round the existing 1.5 ms Pumper gain slew with a 2 ms running-average window, reducing abrupt gain-slope changes at zero attack/release and transport phase jumps. Preserve the editable envelope, all parameter ranges, live actual-gain marker, and exact stationary silence/unity. A full gain jump settles in approximately 3.5 ms; very short rhythmic cycles may have reduced peak attenuation.

@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "ThemeBackdrop.h"
 #include "SharedHeaderLayout.h"
 #include "MidiLearnIcon.h"
 #include <BinaryData.h>
@@ -26,6 +27,31 @@ const juce::Colour bipolarLedColour(0xffd96b72);
 const juce::Colour unipolarNegativeLedColour(0xff8f68cf);
 const juce::Colour powerLedColour(0xff82d16a);
 const juce::Colour presetAccentColour(0xff72b9a9);
+// One disabled text shade for all sequencer captions and values, including
+// JUCE's internal slider/combobox labels. Keep geometry opacity separate.
+constexpr float sequencerDisabledOpacity = 0.48f;
+bool sequencerDimmed(juce::Component& component)
+{
+    for (auto* current = &component; current != nullptr; current = current->getParentComponent())
+        if (static_cast<bool>(current->getProperties().getWithDefault("sequencerDimmed", false)))
+            return true;
+    return false;
+}
+juce::Colour sequencerDisabledText(juce::Component& component)
+{
+    const auto& palette = templateTheme::getPalette(component.getLookAndFeel());
+    return templateTheme::colour(palette, templateTheme::sequencerPanelBackground).interpolatedWith(
+        templateTheme::colour(palette, templateTheme::text), sequencerDisabledOpacity);
+}
+struct ScopedSequencerGraphicsDim
+{
+    juce::Graphics& graphics;
+    bool dim;
+    ScopedSequencerGraphicsDim(juce::Graphics& g, juce::Component& component)
+        : graphics(g), dim(sequencerDimmed(component))
+    { if (dim) graphics.beginTransparencyLayer(sequencerDisabledOpacity); }
+    ~ScopedSequencerGraphicsDim() { if (dim) graphics.endTransparencyLayer(); }
+};
 constexpr auto presetFileExtension = ".vortexpreset";
 constexpr auto sequencerTargetDragPrefix = "vortex-sequencer-target:";
 
@@ -85,53 +111,9 @@ juce::Path makeStarPath(juce::Rectangle<float> bounds)
 
 // THEME blends between the existing vortex image, neutral charcoal and
 // the original solid aqua colour without changing the knob/control panels.
-float vortexImageBlend(float themePercent) noexcept
-{
-    return juce::jlimit(0.0f, 1.0f, (50.0f - themePercent) / 50.0f);
-}
-
-float vortexSolidColourBlend(float themePercent) noexcept
-{
-    return juce::jlimit(0.0f, 1.0f, (themePercent - 50.0f) / 50.0f);
-}
-
-// One embedded PNG covers the combined top and sequencer background area.
-// Each panel clips the SAME scaled image to its own rounded bounds. The dark
-// eight-pixel gap remains empty; the image is never restarted/repeated.
-void drawAquaVortexTexture(juce::Graphics& g,
-                           const juce::Image& texture,
-                           juce::Rectangle<float> visibleArea,
-                           juce::Rectangle<float> wholeImageArea,
-                           float cornerRadius,
-                           float strength)
-{
-    strength = juce::jlimit(0.0f, 1.0f, strength);
-    if (strength < 0.001f)
-        return;
-
-    // The editor owns this already-decoded image; no static ImageCache
-    // singleton or background cleanup timer is required.
-    if (! texture.isValid())
-        return;
-
-    juce::Path roundedClip;
-    roundedClip.addRoundedRectangle(visibleArea, cornerRadius);
-    g.saveState();
-    g.reduceClipRegion(roundedClip);
-    g.setOpacity(0.88f * strength);
-    g.drawImageWithin(texture,
-                      juce::roundToInt(wholeImageArea.getX()),
-                      juce::roundToInt(wholeImageArea.getY()),
-                      juce::roundToInt(wholeImageArea.getWidth()),
-                      juce::roundToInt(wholeImageArea.getHeight()),
-                      juce::RectanglePlacement::stretchToFit);
-    g.restoreState();
-}
-
 struct InterfaceSettings
 {
     int scalePercent = 100;
-    double themePercent = 100.0;
     bool sequencerOpen = false;
     bool sequencerAnimate = false;
 };
@@ -165,9 +147,6 @@ InterfaceSettings loadInterfaceSettings()
         const auto value = line.substring(separator + 1).trim();
         if (key.equalsIgnoreCase("ScalePercent"))
             settings.scalePercent = juce::jlimit(75, 300, value.getIntValue());
-        else if (key.equalsIgnoreCase("ThemePercent"))
-            settings.themePercent = juce::jlimit(0.0, 100.0,
-                                                  static_cast<double>(value.getFloatValue()));
         else if (key.equalsIgnoreCase("SequencerOpen"))
             settings.sequencerOpen = value.getIntValue() != 0;
         else if (key.equalsIgnoreCase("SequencerAnimate"))
@@ -436,8 +415,8 @@ public:
         StepGrid(VortexAudioProcessor& audioProcessor,
                  LookAndFeel& sharedLookAndFeelToUse,
                  LookAndFeel& compactLookAndFeelToUse,
-                 std::function<void(const juce::String&)> helpCallback)
-            : processor(audioProcessor),
+                 std::function<void(const juce::String&)> helpCallback, int bank)
+            : processor(audioProcessor), bankIndex(bank),
               sharedPopupLookAndFeel(sharedLookAndFeelToUse),
               compactPopupLookAndFeel(compactLookAndFeelToUse), stepHelp(std::move(helpCallback))
         {
@@ -445,19 +424,22 @@ public:
             {
                 steps[static_cast<size_t>(step)]
                     = processor.parameters.getParameter(
-                        vortex::sequencer::stepParameterId(step));
+                        vortex::sequencer::stepParameterId(step, bankIndex));
                 gateSteps[static_cast<size_t>(step)]
                     = processor.parameters.getParameter(
                         vortex::sequencer::gateStepParameterId(step));
             }
-            start = processor.parameters.getRawParameterValue("sequencerStart");
-            end = processor.parameters.getRawParameterValue("sequencerEnd");
-            peak = processor.parameters.getRawParameterValue("sequencerPeak");
-            move = processor.parameters.getRawParameterValue("sequencerMove");
+            masterPower = processor.parameters.getRawParameterValue("sequencerMasterEnabled");
+            bankPower = processor.parameters.getRawParameterValue(vortex::sequencer::bankId("sequencerEnabled", bankIndex));
+            gateModeValue = processor.parameters.getRawParameterValue("sequencerGateMode");
+            start = processor.parameters.getRawParameterValue(vortex::sequencer::bankId("sequencerStart", bankIndex));
+            end = processor.parameters.getRawParameterValue(vortex::sequencer::bankId("sequencerEnd", bankIndex));
+            peak = processor.parameters.getRawParameterValue(vortex::sequencer::bankId("sequencerPeak", bankIndex));
+            move = processor.parameters.getRawParameterValue(vortex::sequencer::bankId("sequencerMove", bankIndex));
             attack = processor.parameters.getRawParameterValue(
-                "sequencerAttack");
+                vortex::sequencer::bankId("sequencerAttack", bankIndex));
             release = processor.parameters.getRawParameterValue(
-                "sequencerRelease");
+                vortex::sequencer::bankId("sequencerRelease", bankIndex));
             setMouseCursor(juce::MouseCursor::NormalCursor);
             setTooltip("Click or drag vertically to set the sequencer steps; scroll to adjust; hold Shift before dragging or scrolling for fine adjustment");
         }
@@ -492,7 +474,15 @@ public:
                 juce::roundToInt(start != nullptr ? start->load() : 1.0f) - 1);
             const int last = juce::jlimit(first + 1, 31,
                 juce::roundToInt(end != nullptr ? end->load() : 32.0f) - 1);
-            const int active = processor.getActiveSequencerStep();
+            // The shared gate row must remain independently visible and editable.
+            const bool masterOn = masterPower != nullptr && masterPower->load() >= 0.5f;
+            const bool bankOn = masterOn && bankPower != nullptr && bankPower->load() >= 0.5f;
+            // Gate processing uses SEQ 1's clock and is bypassed in OFF mode.
+            const bool gateOn = gateModeValue != nullptr && juce::roundToInt(gateModeValue->load()) != 3;
+            const auto displaySteps = processor.getSequencerDisplaySteps(bankIndex);
+            const int active = bankOn ? displaySteps.sequence : -1;
+            if (! bankOn)
+                graphics.beginTransparencyLayer(0.48f);
 
             std::array<float, vortex::sequencer::stepCount> values {};
             float patternMinimum = 1.0f;
@@ -577,14 +567,6 @@ public:
                 graphics.setColour(templateTheme::ink(*this, juce::Colour(0x553b4650)));
                 graphics.drawVerticalLine(juce::roundToInt(x + columnWidth),
                                            graph.getY(), graph.getBottom());
-                if (step % 4 == 0)
-                {
-                    graphics.setColour(templateTheme::ink(*this, knobLabelColour));
-                    graphics.drawText(juce::String(step + 1),
-                        juce::roundToInt(x), 0,
-                        juce::roundToInt(columnWidth * 4.0f), 12,
-                        juce::Justification::centredLeft);
-                }
             }
 
             const float attackValue = juce::jlimit(
@@ -630,7 +612,23 @@ public:
             }
             graphics.setColour(accent.withAlpha(0.72f));
             graphics.drawRoundedRectangle(graph, 4.0f, 1.1f);
+            if (! bankOn)
+                graphics.endTransparencyLayer();
+            graphics.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+            graphics.setColour(bankOn ? templateTheme::ink(*this, knobLabelColour)
+                                      : sequencerDisabledText(*this));
+            for (int step = 0; step < vortex::sequencer::stepCount; step += 4)
+                graphics.drawText(juce::String(step + 1),
+                    juce::roundToInt(graph.getX() + columnWidth * step), 0,
+                    juce::roundToInt(columnWidth * 4.0f), 12,
+                    juce::Justification::centredLeft);
 
+            if (! gateOn)
+                graphics.beginTransparencyLayer(0.48f);
+            const auto gateColour = processor.sequencerColour(0);
+            const int gateActive = gateOn ? displaySteps.gate : -1;
+            const int gateFirst = juce::jlimit(0, 30, juce::roundToInt(processor.parameters.getRawParameterValue("sequencerStart")->load()) - 1);
+            const int gateLast = juce::jlimit(gateFirst + 1, 31, juce::roundToInt(processor.parameters.getRawParameterValue("sequencerEnd")->load()) - 1);
             const auto gateRow = gateBounds();
             const float gateColumnWidth = gateRow.getWidth()
                                         / vortex::sequencer::stepCount;
@@ -647,8 +645,8 @@ public:
                         gateSteps[index]->convertFrom0to1(
                             gateSteps[index]->getValue()))
                     : vortex::sequencer::GateStepMode::rest;
-                const auto cellAccent = accent.withAlpha(
-                    step == active ? 0.95f : 0.72f);
+                const auto cellAccent = gateColour.withAlpha(
+                    step == gateActive ? 0.95f : 0.72f);
 
                 graphics.setColour(templateTheme::ink(*this, juce::Colour(0xff111820)));
                 graphics.fillRoundedRectangle(cell, 2.0f);
@@ -689,13 +687,15 @@ public:
                     mode == vortex::sequencer::GateStepMode::off
                         ? templateTheme::ink(*this, knobTrackColour) : cellAccent.brighter(0.18f));
                 graphics.drawRoundedRectangle(
-                    cell, 2.0f, step == active ? 1.4f : 0.8f);
-                if (step < first || step > last)
+                    cell, 2.0f, step == gateActive ? 1.4f : 0.8f);
+                if (step < gateFirst || step > gateLast)
                 {
                     graphics.setColour(templateTheme::ink(*this, juce::Colour(0xb0101419)));
                     graphics.fillRoundedRectangle(cell, 2.0f);
                 }
             }
+            if (! gateOn)
+                graphics.endTransparencyLayer();
         }
 
         void mouseDown(const juce::MouseEvent& event) override
@@ -794,7 +794,7 @@ public:
 
         void nudge(int direction)
         {
-            processor.nudgeSequencerPattern(false, direction);
+            processor.nudgeSequencerPattern(false, direction, bankIndex);
             repaint();
         }
 
@@ -951,7 +951,7 @@ public:
                         {
                             auto* parameter = grid.steps[static_cast<size_t>(step)];
                             const auto saved = grid.processor.getSavedParameterValue(
-                                vortex::sequencer::stepParameterId(step));
+                                vortex::sequencer::stepParameterId(step, grid.bankIndex));
                             const float value = saved.has_value()
                                 ? *saved
                                 : parameter->convertFrom0to1(
@@ -1070,6 +1070,7 @@ public:
         }
 
         VortexAudioProcessor& processor;
+        const int bankIndex;
         LookAndFeel& sharedPopupLookAndFeel;
         LookAndFeel& compactPopupLookAndFeel;
         std::function<void(const juce::String&)> stepHelp;
@@ -1077,6 +1078,9 @@ public:
                    vortex::sequencer::stepCount> steps {};
         std::array<juce::RangedAudioParameter*,
                    vortex::sequencer::stepCount> gateSteps {};
+        std::atomic<float>* masterPower = nullptr;
+        std::atomic<float>* bankPower = nullptr;
+        std::atomic<float>* gateModeValue = nullptr;
         std::atomic<float>* start = nullptr;
         std::atomic<float>* end = nullptr;
         std::atomic<float>* peak = nullptr;
@@ -1106,8 +1110,8 @@ public:
     public:
         TargetList(VortexAudioProcessor& audioProcessor,
                    std::function<void(const juce::String&)> helpCallback,
-                   std::function<juce::Colour()> themeAccentProvider)
-            : processor(audioProcessor), showHelp(std::move(helpCallback)),
+                   std::function<juce::Colour()> themeAccentProvider, int bank)
+            : processor(audioProcessor), bankIndex(bank), showHelp(std::move(helpCallback)),
               getThemeAccent(std::move(themeAccentProvider))
         {
             for (int slot = 0; slot < vortex::sequencer::targetSlotCount;
@@ -1115,29 +1119,29 @@ public:
             {
                 choices[static_cast<size_t>(slot)]
                     = processor.parameters.getParameter(
-                        vortex::sequencer::targetParameterId(slot));
+                        vortex::sequencer::targetParameterId(slot, bankIndex));
                 enabled[static_cast<size_t>(slot)]
                     = processor.parameters.getParameter(
-                        vortex::sequencer::targetEnabledParameterId(slot));
+                        vortex::sequencer::targetEnabledParameterId(slot, bankIndex));
                 depths[static_cast<size_t>(slot)]
                     = processor.parameters.getParameter(
-                        vortex::sequencer::targetDepthParameterId(slot));
+                        vortex::sequencer::targetDepthParameterId(slot, bankIndex));
+                phases[static_cast<size_t>(slot)]
+                    = processor.parameters.getParameter(
+                        vortex::sequencer::targetPhaseParameterId(slot, bankIndex));
             }
-            setTooltip("Drop a Vortex knob label here. The small knob sets that target's individual modulation depth.");
+            setName("Targets");
+            setTooltip("Drop a parameter label here. Left dial: Depth; right dial: Phase.");
         }
 
-        void visitMidiDepths(const std::function<void(juce::Component&,
-                             const juce::String&, juce::Rectangle<int>, bool)>& visit)
+        void visitMidiTargetDials(const std::function<void(juce::Component&, const juce::String&, juce::Rectangle<int>, bool)>& visit)
         {
             const auto slots = assignedSlots();
-            for (int row = firstVisibleRow;
-                 row < static_cast<int>(slots.size())
-                     && row < firstVisibleRow + visibleRowCount(); ++row)
+            for (int row = 0; row < visibleRowCount() && row + firstVisibleRow < static_cast<int>(slots.size()); ++row)
             {
-                const int slot = slots[static_cast<size_t>(row)];
-                if (depths[static_cast<size_t>(slot)] == nullptr) continue;
-                visit(*this, vortex::sequencer::targetDepthParameterId(slot),
-                      depthBoundsForVisibleRow(row - firstVisibleRow), true);
+                const int slot = slots[static_cast<std::size_t>(row + firstVisibleRow)];
+                visit(*this, vortex::sequencer::targetDepthParameterId(slot, bankIndex), dialBounds(row, false), true);
+                visit(*this, vortex::sequencer::targetPhaseParameterId(slot, bankIndex), dialBounds(row, true), true);
             }
         }
 
@@ -1162,52 +1166,63 @@ public:
             repaint();
         }
 
+        ~TargetList() override
+        {
+            closingTargetList = true;
+            if (targetDialog != nullptr)
+            {
+                targetDialog->exitModalState(0);
+                targetDialog->setLookAndFeel(nullptr);
+                targetDialog.reset();
+            }
+        }
+
         void itemDropped(const SourceDetails& details) override
         {
             dragOver = false;
+            repaint();
+            if (targetDialog != nullptr) return;
             const int requested = vortex::sequencer::targetChoiceForParameter(
                 details.description.toString().fromFirstOccurrenceOf(
                     sequencerTargetDragPrefix, false, false));
-            if (requested <= 0)
-                return;
-            int freeSlot = -1;
-            for (int slot = 0; slot < vortex::sequencer::targetSlotCount;
-                 ++slot)
+            using dca::targetOwnership::DropKind;
+            const auto plan = processor.planSequencerTargetDrop(requested, bankIndex);
+            switch (plan.kind)
             {
-                const int existing = choiceForSlot(slot);
-                if (existing == requested)
-                {
-                    setParameterActualValue(enabled[static_cast<size_t>(slot)], 1.0f);
+                case DropKind::unchanged: return;
+                case DropKind::full:
+                    showTargetNotice("SEQ " + juce::String(bankIndex + 1)
+                        + " has no free target slots. No target assignments were changed.");
+                    return;
+                case DropKind::move: confirmTargetMove(requested, plan.source); return;
+                case DropKind::add:
+                    if (!processor.commitSequencerTargetDrop(requested, bankIndex, plan.source))
+                        showTargetNotice("The target assignments changed. Please drop the parameter again.");
                     repaint();
                     return;
-                }
-                if (existing == 0 && freeSlot < 0)
-                    freeSlot = slot;
+                default:
+                    if (requested > 0) showTargetNotice("The target assignments are invalid. No target was changed.");
+                    return;
             }
-            if (freeSlot >= 0)
-            {
-                setParameterActualValue(choices[static_cast<size_t>(freeSlot)],
-                                        static_cast<float>(requested));
-                setParameterActualValue(enabled[static_cast<size_t>(freeSlot)],
-                                        1.0f);
-            }
-            repaint();
         }
 
         void paint(juce::Graphics& graphics) override
         {
-            graphics.setColour(templateTheme::ink(*this, juce::Colour(0xff10151a)));
+            const bool bankDimmed = sequencerDimmed(*this);
+            const auto dimInk = [bankDimmed](juce::Colour colour)
+            { return bankDimmed ? colour.withMultipliedAlpha(sequencerDisabledOpacity) : colour; };
+            graphics.setColour(dimInk(templateTheme::ink(*this, juce::Colour(0xff10151a))));
             graphics.fillRoundedRectangle(getLocalBounds().toFloat(), 5.0f);
-            graphics.setColour(dragOver
-                ? templateTheme::ink(*this, controlAccentColour).brighter(0.25f)
-                : templateTheme::ink(*this, controlAccentColour).withAlpha(0.65f));
+            graphics.setColour(dimInk(dragOver
+                ? processor.sequencerColour(bankIndex).brighter(0.25f)
+                : processor.sequencerColour(bankIndex).withAlpha(0.65f)));
             graphics.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f),
                                            5.0f, dragOver ? 2.0f : 1.0f);
-            graphics.setColour(templateTheme::ink(*this, knobLabelColour));
+            graphics.setColour(bankDimmed ? sequencerDisabledText(*this) : templateTheme::ink(*this, knobLabelColour));
             graphics.setFont(juce::FontOptions(10.5f, juce::Font::bold));
             graphics.drawText("TARGETS", 5, 3, getWidth() - 10, 14,
                               juce::Justification::centred);
-            graphics.setColour(templateTheme::ink(*this, knobIndicatorColour));
+            graphics.setColour(dimInk(templateTheme::ink(*this, knobIndicatorColour)));
             graphics.setFont(juce::FontOptions(12.5f, juce::Font::bold));
             graphics.drawText("!!!", randomButtonBounds(),
                               juce::Justification::centred, false);
@@ -1215,7 +1230,7 @@ public:
             const auto depthColour = getThemeAccent();
             if (slots.empty())
             {
-                graphics.setColour(templateTheme::ink(*this, knobLabelColour).darker(0.25f));
+                graphics.setColour(bankDimmed ? sequencerDisabledText(*this) : templateTheme::ink(*this, knobLabelColour).darker(0.25f));
                 graphics.setFont(juce::FontOptions(10.5f));
                 graphics.drawFittedText("DROP PARAMETER LABELS HERE",
                     8, 28, getWidth() - 16, getHeight() - 36,
@@ -1236,54 +1251,58 @@ public:
                     firstVisibleRow + visibleRow)];
                 const int y = 20 + visibleRow * rowHeight;
                 const bool isEnabled = enabledForSlot(slot);
-                graphics.setColour(isEnabled
-                                             ? templateTheme::ink(*this, controlAccentColour).withAlpha(0.18f)
-                                             : templateTheme::ink(*this, juce::Colour(0xff171c21)));
+                graphics.setColour(dimInk(isEnabled
+                                             ? processor.sequencerColour(bankIndex).withAlpha(0.18f)
+                                             : templateTheme::ink(*this, juce::Colour(0xff171c21))));
                 graphics.fillRoundedRectangle(4.0f, static_cast<float>(y),
                     static_cast<float>(getWidth() - 8),
                     static_cast<float>(rowHeight - 2), 2.5f);
-                graphics.setColour(isEnabled ? templateTheme::ink(*this, controlAccentColour)
-                                             : templateTheme::ink(*this, knobTrackColour));
+                graphics.setColour(dimInk(isEnabled ? processor.sequencerColour(bankIndex)
+                                             : templateTheme::ink(*this, knobTrackColour)));
                 graphics.fillEllipse(8.0f, static_cast<float>(y + 6), 6.0f, 6.0f);
 
-                const auto knob = depthBoundsForVisibleRow(visibleRow).toFloat();
                 const float rowAlpha = isEnabled ? 1.0f : 0.42f;
-                graphics.setColour(templateTheme::ink(*this, juce::Colour(0xff090c0f)).withMultipliedAlpha(
-                    rowAlpha));
-                graphics.fillEllipse(knob);
-                graphics.setColour(depthColour.withAlpha(
-                    0.42f * rowAlpha));
-                graphics.drawEllipse(knob.reduced(0.5f), 1.0f);
-                const float depth = depthForSlot(slot);
-                if (depth > 0.0001f)
+                for (const bool phaseDial : { false, true })
                 {
-                    constexpr float startAngle =
-                        juce::MathConstants<float>::pi * 1.20f;
-                    constexpr float arcLength =
-                        juce::MathConstants<float>::pi * 1.60f;
-                    juce::Path arc;
-                    const auto arcBounds = knob.reduced(2.5f);
-                    arc.addCentredArc(
-                        arcBounds.getCentreX(), arcBounds.getCentreY(),
-                        arcBounds.getWidth() * 0.5f,
-                        arcBounds.getHeight() * 0.5f, 0.0f,
-                        startAngle, startAngle + arcLength * depth, true);
-                    graphics.setColour(depthColour.withAlpha(
-                        0.90f * rowAlpha));
-                    graphics.strokePath(
-                        arc, juce::PathStrokeType(
-                            1.7f, juce::PathStrokeType::curved,
-                            juce::PathStrokeType::rounded));
-                }
+                    const auto knob = dialBounds(visibleRow, phaseDial).toFloat();
+                    graphics.setColour(dimInk(templateTheme::ink(*this, juce::Colour(0xff090c0f)).withMultipliedAlpha(
+                        rowAlpha)));
+                    graphics.fillEllipse(knob);
+                    graphics.setColour(dimInk(depthColour.withAlpha(
+                        0.42f * rowAlpha)));
+                    graphics.drawEllipse(knob.reduced(0.5f), 1.0f);
+                    const float amount = dialValue(slot, phaseDial);
+                    if (amount > 0.0001f)
+                    {
+                        constexpr float startAngle =
+                            juce::MathConstants<float>::pi * 1.20f;
+                        constexpr float arcLength =
+                            juce::MathConstants<float>::pi * 1.60f;
+                        juce::Path arc;
+                        const auto arcBounds = knob.reduced(2.5f);
+                        arc.addCentredArc(
+                            arcBounds.getCentreX(), arcBounds.getCentreY(),
+                            arcBounds.getWidth() * 0.5f,
+                            arcBounds.getHeight() * 0.5f, 0.0f,
+                            startAngle, startAngle + arcLength * amount, true);
+                        graphics.setColour(dimInk(depthColour.withAlpha(
+                            0.90f * rowAlpha)));
+                        graphics.strokePath(
+                            arc, juce::PathStrokeType(
+                                1.7f, juce::PathStrokeType::curved,
+                                juce::PathStrokeType::rounded));
+                    }
 
-                graphics.setColour(isEnabled ? templateTheme::ink(*this, knobValueColour)
-                                             : templateTheme::ink(*this, knobLabelColour).darker(0.35f));
+                }
+                graphics.setColour(bankDimmed ? sequencerDisabledText(*this)
+                    : (isEnabled ? templateTheme::ink(*this, knobValueColour)
+                                 : templateTheme::ink(*this, knobLabelColour).darker(0.35f)));
                 graphics.setFont(juce::FontOptions(10.5f,
                     isEnabled ? juce::Font::bold : juce::Font::plain));
                 graphics.drawFittedText(vortex::sequencer::targetName(
-                        choiceForSlot(slot)), 38, y + 1, getWidth() - 61,
+                        choiceForSlot(slot)), 58, y + 1, getWidth() - 81,
                     rowHeight - 4, juce::Justification::centredLeft, 1);
-                graphics.setColour(templateTheme::ink(*this, knobLabelColour));
+                graphics.setColour(dimInk(templateTheme::ink(*this, knobLabelColour)));
                 const float closeX = static_cast<float>(getWidth() - 12);
                 const float closeY = static_cast<float>(y)
                                    + 0.5f * static_cast<float>(rowHeight - 2);
@@ -1294,7 +1313,7 @@ public:
             }
             if (canScrollUp())
             {
-                graphics.setColour(templateTheme::ink(*this, controlAccentColour));
+                graphics.setColour(dimInk(processor.sequencerColour(bankIndex)));
                 const auto bounds = scrollUpBounds().toFloat();
                 const auto centre = bounds.getCentre();
                 graphics.drawLine(centre.x - 4.0f, centre.y + 2.0f,
@@ -1304,7 +1323,7 @@ public:
             }
             if (canScrollDown())
             {
-                graphics.setColour(templateTheme::ink(*this, controlAccentColour));
+                graphics.setColour(dimInk(processor.sequencerColour(bankIndex)));
                 const auto bounds = scrollDownBounds().toFloat();
                 const auto centre = bounds.getCentre();
                 graphics.drawLine(centre.x - 4.0f, centre.y - 2.0f,
@@ -1316,28 +1335,9 @@ public:
 
         void mouseDown(const juce::MouseEvent& event) override
         {
-            // The target depths are custom-painted knobs, so give them the
-            // same middle-button factory reset as ordinary JUCE sliders.
             if (event.mods.isMiddleButtonDown())
             {
-                const int row = event.y >= 20
-                    ? (event.y - 20) / rowHeight + firstVisibleRow : -1;
-                const auto slots = assignedSlots();
-                if (juce::isPositiveAndBelow(row, static_cast<int>(slots.size())))
-                {
-                    const int slot = slots[static_cast<size_t>(row)];
-                    if (depthBoundsForVisibleRow(row - firstVisibleRow)
-                            .contains(event.getPosition()))
-                    {
-                        if (auto* depth = depths[static_cast<size_t>(slot)])
-                        {
-                            depth->beginChangeGesture();
-                            depth->setValueNotifyingHost(depth->getDefaultValue());
-                            depth->endChangeGesture();
-                        }
-                        repaint();
-                    }
-                }
+                resetDial(event, true);
                 return;
             }
             if (!event.mods.isLeftButtonDown()) return;
@@ -1368,20 +1368,25 @@ public:
                 return;
             const int slot = slots[static_cast<size_t>(row)];
             const int visibleRow = row - firstVisibleRow;
-            if (depthBoundsForVisibleRow(visibleRow).contains(event.getPosition()))
+            const int dial = dialAt(visibleRow, event.getPosition());
+            if (dial >= 0)
             {
-                draggedDepthParameter = depths[static_cast<size_t>(slot)];
-                if (draggedDepthParameter != nullptr)
+                draggingPhase = dial == 1;
+                draggedDialParameter = dialParameter(slot, draggingPhase);
+                if (draggedDialParameter != nullptr)
                 {
-                    dragStartDepth = depthForSlot(slot);
+                    dragStartDialValue = dialValue(slot, draggingPhase);
                     dragStartY = event.y;
-                    depthDragSensitivity = event.mods.isShiftDown() ? 600.0f : 120.0f;
-                    draggedDepthParameter->beginChangeGesture();
+                    dialDragSensitivity = event.mods.isShiftDown() ? 600.0f : 120.0f;
+                    draggedDialParameter->beginChangeGesture();
                 }
             }
+            else if (dialBounds(visibleRow, false).contains(event.getPosition())
+                     || dialBounds(visibleRow, true).contains(event.getPosition()))
+                return; // Empty corners are neither the knob nor the target row.
             else if (event.x >= getWidth() - 24)
-                setParameterActualValue(choices[static_cast<size_t>(slot)], 0.0f);
-            else if (targetLabelBounds(visibleRow, slot).contains(event.getPosition()))
+                processor.removeSequencerTarget(bankIndex, slot);
+            else
                 setParameterActualValue(enabled[static_cast<size_t>(slot)],
                                         enabledForSlot(slot) ? 0.0f : 1.0f);
             repaint();
@@ -1389,31 +1394,38 @@ public:
 
         void mouseDrag(const juce::MouseEvent& event) override
         {
-            if (draggedDepthParameter == nullptr)
+            if (draggedDialParameter == nullptr)
                 return;
 
-            const float depth = juce::jlimit(
+            const float value = juce::jlimit(
                 0.0f, 1.0f,
-                dragStartDepth
-                    + static_cast<float>(dragStartY - event.y) / depthDragSensitivity);
-            draggedDepthParameter->setValueNotifyingHost(
-                draggedDepthParameter->convertTo0to1(depth));
-            setDepthTooltip(depth);
+                dragStartDialValue
+                    + static_cast<float>(dragStartY - event.y) / dialDragSensitivity);
+            draggedDialParameter->setValueNotifyingHost(
+                draggedDialParameter->convertTo0to1(value));
+            setDialTooltip(draggedDialParameter->convertFrom0to1(draggedDialParameter->getValue()), draggingPhase);
             repaint();
         }
 
         void mouseUp(const juce::MouseEvent&) override
         {
-            if (draggedDepthParameter != nullptr)
+            if (draggedDialParameter != nullptr)
             {
-                draggedDepthParameter->endChangeGesture();
-                draggedDepthParameter = nullptr;
+                draggedDialParameter->endChangeGesture();
+                draggedDialParameter = nullptr;
             }
         }
 
         void mouseDoubleClick(const juce::MouseEvent& event) override
         {
-            if (! event.mods.isLeftButtonDown()) return;
+            if (event.mods.isLeftButtonDown() && !event.mods.isMiddleButtonDown() && !event.mods.isRightButtonDown())
+                resetDial(event, false);
+        }
+
+        void resetDial(const juce::MouseEvent& event, bool init)
+        {
+            if (! isEnabled())
+                return;
             const int row = (event.y - 20) / rowHeight + firstVisibleRow;
             const auto slots = assignedSlots();
             if (event.y < 20
@@ -1422,24 +1434,27 @@ public:
                 return;
 
             const int visibleRow = row - firstVisibleRow;
-            if (! depthBoundsForVisibleRow(visibleRow).contains(
-                    event.getPosition()))
+            const int dial = dialAt(visibleRow, event.getPosition());
+            if (dial < 0)
                 return;
-
-            auto* parameter = depths[static_cast<size_t>(
-                slots[static_cast<size_t>(row)])];
+            const bool phaseDial = dial == 1;
+            const int slot = slots[static_cast<size_t>(row)];
+            auto* parameter = dialParameter(slot, phaseDial);
             if (parameter == nullptr)
                 return;
-            if (draggedDepthParameter != nullptr)
+            if (draggedDialParameter != nullptr)
             {
-                draggedDepthParameter->endChangeGesture();
-                draggedDepthParameter = nullptr;
+                draggedDialParameter->endChangeGesture();
+                draggedDialParameter = nullptr;
             }
-            parameter->beginChangeGesture();
-            parameter->setValueNotifyingHost(parameter->getDefaultValue());
-            parameter->endChangeGesture();
-            setDepthTooltip(parameter->convertFrom0to1(
-                parameter->getValue()));
+            const auto saved = init ? std::optional<float>{}
+                : processor.getSavedParameterValue(phaseDial
+                    ? vortex::sequencer::targetPhaseParameterId(slot, bankIndex)
+                    : vortex::sequencer::targetDepthParameterId(slot, bankIndex));
+            const float value = saved.value_or(parameter->convertFrom0to1(parameter->getDefaultValue()));
+            setParameterActualValue(parameter, value);
+            setDialTooltip(parameter->convertFrom0to1(
+                parameter->getValue()), phaseDial);
             repaint();
         }
 
@@ -1450,9 +1465,10 @@ public:
                 setMouseCursor(juce::MouseCursor::PointingHandCursor);
                 const auto tooltip =
                     "Randomise target assignments, enabled states and individual Depths";
+                setName("Randomise Targets");
                 setTooltip(tooltip);
                 if (showHelp != nullptr)
-                    showHelp("RANDOMISE TARGETS\n" + juce::String(tooltip));
+                    showHelp(parameterHelp("Randomise Targets", tooltip));
                 return;
             }
             if ((canScrollUp()
@@ -1465,9 +1481,10 @@ public:
                     event.getPosition());
                 const auto tooltip = upwards ? "Show earlier targets"
                                              : "Show later targets";
+                setName("Targets");
                 setTooltip(tooltip);
                 if (showHelp != nullptr)
-                    showHelp("TARGETS\n" + juce::String(tooltip));
+                    showHelp(parameterHelp("Targets", tooltip));
                 return;
             }
 
@@ -1477,23 +1494,19 @@ public:
             if (event.y >= 20
                 && juce::isPositiveAndBelow(
                     row, static_cast<int>(slots.size()))
-                && depthBoundsForVisibleRow(visibleRow).contains(
-                    event.getPosition()))
+                && dialAt(visibleRow, event.getPosition()) >= 0)
             {
                 setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
-                setDepthTooltip(depthForSlot(
-                    slots[static_cast<size_t>(row)]));
-            }
-            else if (event.y >= 20 && juce::isPositiveAndBelow(row, static_cast<int>(slots.size()))
-                && targetLabelBounds(visibleRow, slots[static_cast<size_t>(row)]).contains(event.getPosition()))
-            {
-                setMouseCursor(juce::MouseCursor::PointingHandCursor);
-                setTooltip("Enable or disable this sequencer target");
+                const bool phaseDial = dialAt(visibleRow, event.getPosition()) == 1;
+                setDialTooltip(dialValue(slots[static_cast<size_t>(row)], phaseDial), phaseDial);
             }
             else
             {
                 setMouseCursor(juce::MouseCursor::NormalCursor);
-                setTooltip("Drop a Vortex knob label here. The small knob sets that target's individual modulation depth.");
+                setName("Targets");
+                setTooltip("Drop a parameter label here. Left dial: Depth; right dial: Phase.");
+                if (showHelp != nullptr)
+                    showHelp(parameterHelp("Targets", getTooltip()));
             }
         }
 
@@ -1506,22 +1519,21 @@ public:
             if (event.y >= 20
                 && juce::isPositiveAndBelow(
                     row, static_cast<int>(slots.size()))
-                && depthBoundsForVisibleRow(visibleRow).contains(
-                    event.getPosition()))
+                && dialAt(visibleRow, event.getPosition()) >= 0)
             {
-                auto* parameter = depths[static_cast<size_t>(
-                    slots[static_cast<size_t>(row)])];
+                const bool phaseDial = dialAt(visibleRow, event.getPosition()) == 1;
+                auto* parameter = dialParameter(slots[static_cast<size_t>(row)], phaseDial);
                 if (parameter != nullptr)
                 {
-                    const float depth = juce::jlimit(
+                    const float value = juce::jlimit(
                         0.0f, 1.0f,
                         parameter->convertFrom0to1(parameter->getValue())
                             + wheel.deltaY * (event.mods.isShiftDown() ? 0.024f : 0.12f));
                     parameter->beginChangeGesture();
                     parameter->setValueNotifyingHost(
-                        parameter->convertTo0to1(depth));
+                        parameter->convertTo0to1(value));
                     parameter->endChangeGesture();
-                    setDepthTooltip(depth);
+                    setDialTooltip(parameter->convertFrom0to1(parameter->getValue()), phaseDial);
                     repaint();
                 }
                 return;
@@ -1537,32 +1549,68 @@ public:
         }
 
     private:
+        void showTargetNotice(const juce::String& message)
+        {
+            openTargetDialog("Sequencer Targets", message, -1, {});
+        }
+
+        void confirmTargetMove(int choice, dca::targetOwnership::Location source)
+        {
+            const auto from = "SEQ " + juce::String(source.bank + 1);
+            const auto to = "SEQ " + juce::String(bankIndex + 1);
+            openTargetDialog("Move sequencer target?",
+                vortex::sequencer::targetName(choice) + " is already assigned to " + from
+                    + ".\n\nWould you like to move it to " + to + "?", choice, source);
+        }
+
+        void openTargetDialog(const juce::String& title, const juce::String& message,
+                              int choice, dca::targetOwnership::Location source)
+        {
+            if (closingTargetList || targetDialog != nullptr) return;
+            // Anchor the dialog to the entire plugin GUI, not the TARGETS list.
+            auto* editor = findParentComponentOfClass<juce::AudioProcessorEditor>();
+            auto* anchor = editor != nullptr ? static_cast<juce::Component*>(editor)
+                                             : getTopLevelComponent();
+            targetDialog = std::make_unique<juce::AlertWindow>(title, message,
+                juce::AlertWindow::WarningIcon, anchor);
+            targetDialog->setLookAndFeel(&getLookAndFeel());
+            if (choice > 0)
+            {
+                targetDialog->addButton("Keep in SEQ " + juce::String(source.bank + 1), 0,
+                    juce::KeyPress(juce::KeyPress::escapeKey, 0, 0),
+                    juce::KeyPress(juce::KeyPress::returnKey, 0, 0));
+                targetDialog->addButton("Move to SEQ " + juce::String(bankIndex + 1), 1);
+            }
+            else
+                targetDialog->addButton("OK", 0, juce::KeyPress(juce::KeyPress::escapeKey, 0, 0),
+                    juce::KeyPress(juce::KeyPress::returnKey, 0, 0));
+            // Centre after the message and buttons have established the final size.
+            targetDialog->centreAroundComponent(anchor, targetDialog->getWidth(),
+                                               targetDialog->getHeight());
+            const juce::Component::SafePointer<TargetList> safeThis(this);
+            targetDialog->enterModalState(true, juce::ModalCallbackFunction::create(
+                [safeThis, choice, source](int result)
+                {
+                    auto* list = safeThis.getComponent();
+                    if (list == nullptr || list->closingTargetList || list->targetDialog == nullptr) return;
+                    list->targetDialog->setLookAndFeel(nullptr);
+                    list->targetDialog.reset();
+                    if (result == 1 && choice > 0)
+                    {
+                        if (!list->processor.commitSequencerTargetDrop(choice, list->bankIndex, source))
+                            list->showTargetNotice("The target assignments changed or the destination is full. No target was moved.");
+                        list->repaint();
+                    }
+                }), false);
+        }
+
         void randomiseTargets()
         {
-            juce::Random random;
-            const auto randomise = [&random](juce::RangedAudioParameter* parameter)
-            {
-                if (parameter == nullptr)
-                    return;
-                parameter->beginChangeGesture();
-                parameter->setValueNotifyingHost(random.nextFloat());
-                parameter->endChangeGesture();
-            };
-
-            for (int slot = 0; slot < vortex::sequencer::targetSlotCount;
-                 ++slot)
-            {
-                const auto index = static_cast<size_t>(slot);
-                randomise(choices[index]);
-                randomise(enabled[index]);
-                randomise(depths[index]);
-            }
-
+            processor.randomiseSequencerTargets(bankIndex);
             firstVisibleRow = 0;
             repaint();
             if (showHelp != nullptr)
-                showHelp(
-                    "RANDOMISE TARGETS\nTarget assignments, enabled states and individual Depths were randomised.");
+                showHelp("RANDOMISE TARGETS\nTarget assignments, enabled states and individual Depths were randomised using unassigned parameters.");
         }
 
         juce::Rectangle<int> randomButtonBounds() const
@@ -1584,27 +1632,46 @@ public:
                 && parameter->convertFrom0to1(parameter->getValue()) >= 0.5f;
         }
 
-        float depthForSlot(int slot) const
+        juce::RangedAudioParameter* dialParameter(int slot, bool phaseDial) const
         {
-            auto* parameter = depths[static_cast<size_t>(slot)];
+            return phaseDial ? phases[static_cast<size_t>(slot)] : depths[static_cast<size_t>(slot)];
+        }
+
+        float dialValue(int slot, bool phaseDial) const
+        {
+            auto* parameter = dialParameter(slot, phaseDial);
             return parameter != nullptr
-                ? juce::jlimit(0.0f, 1.0f,
-                    parameter->convertFrom0to1(parameter->getValue()))
-                : 1.0f;
+                ? juce::jlimit(0.0f, 1.0f, parameter->convertFrom0to1(parameter->getValue()))
+                : (phaseDial ? 0.0f : 1.0f);
         }
 
-        juce::Rectangle<int> depthBoundsForVisibleRow(int visibleRow) const
+        juce::Rectangle<int> dialBounds(int visibleRow, bool phaseDial) const
         {
-            return { 18, 21 + visibleRow * rowHeight, 16, 16 };
+            return { phaseDial ? 38 : 18, 21 + visibleRow * rowHeight, 16, 16 };
         }
 
-        void setDepthTooltip(float depth)
+        int dialAt(int visibleRow, juce::Point<int> pos) const
         {
-            const auto tooltip = "Target Depth: modulation amount ("
-                + juce::String(juce::roundToInt(depth * 100.0f)) + "%)";
+            for (const bool phaseDial : { false, true })
+            {
+                const auto delta = pos.toFloat() - dialBounds(visibleRow, phaseDial).toFloat().getCentre();
+                if (delta.x * delta.x + delta.y * delta.y <= 64.0f)
+                    return phaseDial ? 1 : 0;
+            }
+            return -1;
+        }
+
+        void setDialTooltip(float value, bool phaseDial)
+        {
+            const auto name = phaseDial ? "Target Phase" : "Target Depth";
+            const auto tooltip = phaseDial
+                ? "Shift this target's position in the sequence ("
+                    + juce::String(juce::roundToInt(value * 360.0f)) + juce::String::fromUTF8("\xc2\xb0") + ")"
+                : "Modulation amount (" + juce::String(juce::roundToInt(value * 100.0f)) + "%)";
+            setName(name);
             setTooltip(tooltip);
             if (showHelp != nullptr)
-                showHelp("TARGET DEPTH\n" + tooltip);
+                showHelp(parameterHelp(name, tooltip));
         }
 
         std::vector<int> assignedSlots() const
@@ -1620,16 +1687,6 @@ public:
         int visibleRowCount() const
         {
             return juce::jmax(1, (getHeight() - 20) / rowHeight);
-        }
-
-        juce::Rectangle<int> targetLabelBounds(int visibleRow, int slot) const
-        {
-            const juce::Font font(juce::FontOptions(10.5f,
-                enabledForSlot(slot) ? juce::Font::bold : juce::Font::plain));
-            const int labelWidth = juce::jlimit(0, juce::jmax(0, getWidth() - 61),
-                static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(
-                    font, vortex::sequencer::targetName(choiceForSlot(slot))))));
-            return { 8, 20 + visibleRow * rowHeight, 38 + labelWidth - 8, rowHeight - 2 };
         }
 
         bool canScrollUp() const
@@ -1654,6 +1711,7 @@ public:
         }
 
         VortexAudioProcessor& processor;
+        const int bankIndex;
         std::function<void(const juce::String&)> showHelp;
         std::function<juce::Colour()> getThemeAccent;
         std::array<juce::RangedAudioParameter*,
@@ -1661,76 +1719,84 @@ public:
         std::array<juce::RangedAudioParameter*,
                    vortex::sequencer::targetSlotCount> enabled {};
         std::array<juce::RangedAudioParameter*,
-                   vortex::sequencer::targetSlotCount> depths {};
-        juce::RangedAudioParameter* draggedDepthParameter = nullptr;
-        float dragStartDepth = 1.0f;
+                   vortex::sequencer::targetSlotCount> depths {}, phases {};
+        bool draggingPhase = false;
+        juce::RangedAudioParameter* draggedDialParameter = nullptr;
+        float dragStartDialValue = 1.0f;
         int dragStartY = 0;
-        float depthDragSensitivity = 120.0f;
+        float dialDragSensitivity = 120.0f;
         bool dragOver = false;
+        bool closingTargetList = false;
+        std::unique_ptr<juce::AlertWindow> targetDialog;
         int firstVisibleRow = 0;
         static constexpr int rowHeight = 20;
     };
 
     SequencerPanel(VortexAudioProcessor& audioProcessor,
                    LookAndFeel& sharedLookAndFeel,
-                   std::function<juce::Colour()> surroundColourProvider,
-                   std::function<float()> themePercentProvider,
-                   juce::Image backgroundImage,
+                   std::function<void(juce::Graphics&, juce::Rectangle<float>)> surroundPainter,
                    std::function<void(const juce::String&)> helpCallback,
-                   std::function<juce::Colour()> themeAccentProvider)
-        : processor(audioProcessor),
-          surroundColour(std::move(surroundColourProvider)),
-          themePercent(std::move(themePercentProvider)),
-          vortexBackdrop(std::move(backgroundImage)),
+                   std::function<juce::Colour()> themeAccentProvider, int bank)
+        : processor(audioProcessor), bankIndex(bank),
+          paintSurround(std::move(surroundPainter)),
           showHelp(std::move(helpCallback)),
-          grid(audioProcessor, sharedLookAndFeel, patternMenuLookAndFeel, showHelp),
-          targets(audioProcessor, showHelp, std::move(themeAccentProvider))
+          grid(audioProcessor, sharedLookAndFeel, patternMenuLookAndFeel, showHelp, bankIndex),
+          targets(audioProcessor, showHelp, std::move(themeAccentProvider), bankIndex)
     {
         setLookAndFeel(&sharedLookAndFeel);
+        patternMenuLookAndFeel.setThemePalette(sharedLookAndFeel.getThemePalette());
         addMouseListener(this, true);
         addAndMakeVisible(grid);
         addAndMakeVisible(targets);
-        colourLockButton.setName("Sequencer Colour Lock");
-        colourLockButton.setButtonText({});
-        colourLockButton.setClickingTogglesState(false);
-        colourLockButton.getProperties().set("mixLockIcon", true);
-        colourLockButton.getProperties().set(
-            "activeColour", knobIndicatorColour.toString());
-        colourLockButton.setTooltip(
-            "Save the current HSL as the default colour; lock it against presets");
-        colourLockButton.onClick = [this]
+        for (int choice = 0; choice < 3; ++choice)
         {
-            const bool locked = ! processor.isColourLocked();
-            if (locked)
-                processor.storeColourDefaults(
-                    static_cast<float>(colourSlider.getValue()),
-                    static_cast<float>(saturationSlider.getValue()),
-                    static_cast<float>(luminanceSlider.getValue()));
-            processor.setColourLocked(locked);
-        };
-        addAndMakeVisible(colourLockButton);
+            auto& button = bankButtons[static_cast<size_t>(choice)];
+            dca::compactRadio::configure(button);
+            button.getProperties().set("sequencerBankSelector", true);
+            button.setButtonText("SEQ " + juce::String(choice + 1));
+            button.setName("Sequencer " + juce::String(choice + 1));
+            button.setTooltip("Select the sequencer to edit; enabled sequencers run together");
+            button.setClickingTogglesState(false);
+            button.setToggleState(choice == bankIndex, juce::dontSendNotification);
+            button.onClick = [this, choice] { if (onBankSelected != nullptr) onBankSelected(choice); };
+            addAndMakeVisible(button);
+
+            auto& power = bankPowerButtons[static_cast<size_t>(choice)];
+            power.setButtonText({});
+            power.setName("Sequencer " + juce::String(choice + 1) + " Power");
+            power.setTooltip("Enable or disable modulation for sequencer " + juce::String(choice + 1));
+            power.setClickingTogglesState(true);
+            power.getProperties().set("statusLedOnly", true);
+            power.getProperties().set("sequencerBankPower", true);
+            power.getProperties().set("activeColour", powerLedColour.toString());
+            power.getProperties().set("midiLearnId", vortex::sequencer::bankId("sequencerEnabled", choice));
+            addAndMakeVisible(power);
+        }
         const std::array<juce::Component*, 36> components
-        {{ &hostSync, &enabledButton, &bipolarButton,
+        {{ &hostSync, &bipolarButton,
            &animateButton, &gateModeButtons[0], &gateModeButtons[1],
            &gateModeButtons[2], &gateModeButtons[3],
            &waveformBox, &userSequenceBox, &directionBox,
            &rateSlider, &startSlider, &endSlider, &attackSlider,
-           &releaseSlider, &peakSlider, &moveSlider, &colourSlider,
-           &saturationSlider, &luminanceSlider,
+           &releaseSlider, &peakSlider, &moveSlider,
            &startLabel, &endLabel, &attackLabel, &releaseLabel,
            &peakLabel, &moveLabel, &shortGateLabel, &longGateLabel,
            &nudgeLeft, &nudgeRight, &gateNudgeLeft, &gateNudgeRight,
            &rangeLinkButton,
-           &shortGateSlider, &longGateSlider }};
+           &shortGateSlider, &longGateSlider, &gateAttackSlider, &gateReleaseSlider,
+           &gateAttackLabel, &gateReleaseLabel }};
         for (auto* component : components)
             addAndMakeVisible(component);
 
+        waveformBox.getProperties().set("midiLearnId", vortex::sequencer::bankId("sequencerWaveform", bankIndex));
+        userSequenceBox.getProperties().set("midiLearnId", vortex::sequencer::bankId("sequencerUserSequence", bankIndex));
+        directionBox.getProperties().set("midiLearnId", vortex::sequencer::bankId("sequencerDirection", bankIndex));
+        hostSync.getProperties().set("midiLearnId", vortex::sequencer::bankId("sequencerHostSync", bankIndex));
+        rangeLinkButton.getProperties().set("midiLearnId", vortex::sequencer::bankId("sequencerRangeLink", bankIndex));
         hostSync.setButtonText("HOST SYNC");
-        enabledButton.setButtonText("ON");
         bipolarButton.setButtonText("UNIPOLAR +");
         animateButton.setButtonText("ANIMATE");
         hostSync.setName("Host Sync");
-        enabledButton.setName("Sequencer On");
         bipolarButton.setName("Sequencer Polarity");
         animateButton.setName("Animate");
         waveformBox.setName("Waveform");
@@ -1740,18 +1806,17 @@ public:
         startSlider.setName("Start");
         endSlider.setName("End");
         rangeLinkButton.setName("Start / End Link");
-        colourSlider.setName("Hue");
-        saturationSlider.setName("Saturation");
-        luminanceSlider.setName("Luminance");
-        attackSlider.setName("Attack");
-        releaseSlider.setName("Release");
+        attackSlider.setName("SQ ATT");
+        releaseSlider.setName("SQ REL");
         peakSlider.setName("Depth");
         moveSlider.setName("Offset");
         shortGateSlider.setName("Short");
         longGateSlider.setName("Long");
+        gateAttackSlider.setName("GT ATT");
+        gateReleaseSlider.setName("GT REL");
         grid.setName("Steps");
         targets.setName("Targets");
-        for (auto* button : { &hostSync, &enabledButton, &bipolarButton,
+        for (auto* button : { &hostSync, &bipolarButton,
                               &animateButton })
         {
             button->setClickingTogglesState(true);
@@ -1763,11 +1828,8 @@ public:
         }
         hostSync.getProperties().set("activeColour",
                                      juce::Colour(0xffffad42).toString());
-        enabledButton.getProperties().set("activeColour",
-                                          powerLedColour.toString());
         bipolarButton.setClickingTogglesState(false);
         bipolarButton.setToggleState(true, juce::dontSendNotification);
-        bipolarButton.getProperties().set("fixedLedCentreX", 9.0f);
         for (auto* button : { &hostSync, &animateButton, &bipolarButton })
             button->getProperties().set("smallSequencerLed", true);
         const std::array<juce::String, 4> gateModeNames { "INPUT", "EFFECT", "OUTPUT", "OFF" };
@@ -1780,8 +1842,8 @@ public:
             button.setClickingTogglesState(false);
             button.getProperties().set("midiLearnId", "sequencerGateMode");
         }
-        nudgeLeft.getProperties().set("midiLearnId", "sequencerStepNudge");
-        nudgeRight.getProperties().set("midiLearnId", "sequencerStepNudge");
+        nudgeLeft.getProperties().set("midiLearnId", vortex::sequencer::bankId("sequencerStepNudge", bankIndex));
+        nudgeRight.getProperties().set("midiLearnId", vortex::sequencer::bankId("sequencerStepNudge", bankIndex));
         gateNudgeLeft.getProperties().set("midiLearnId", "sequencerGateNudge");
         gateNudgeRight.getProperties().set("midiLearnId", "sequencerGateNudge");
         nudgeLeft.setName("Nudge pattern left");
@@ -1801,10 +1863,8 @@ public:
         rangeLinkButton.setButtonText({});
         rangeLinkButton.setClickingTogglesState(true);
         rangeLinkButton.getProperties().set("rangeLinkIcon", true);
-        rangeLinkButton.getProperties().set("compactRangeLink", true);
         rangeLinkButton.getProperties().set("yellowActive", true);
-        rangeLinkButton.getProperties().set("activeColour",
-            knobIndicatorColour.toString());
+        rangeLinkButton.getProperties().set("compactRangeLink", true);
         rangeLinkButton.getProperties().set("activeColour",
                                              controlAccentColour.toString());
         nudgeLeft.onClick = [this] { grid.nudge(-1); };
@@ -1813,7 +1873,6 @@ public:
         gateNudgeRight.onClick = [this] { grid.nudgeGates(1); };
 
         hostSync.setTooltip("Synchronise the sequencer clock to the host tempo");
-        enabledButton.setTooltip("Enable or disable sequencer modulation");
         bipolarButton.setTooltip(
             "Cycle target movement between Unipolar +, Bipolar and Unipolar -");
         animateButton.setTooltip(
@@ -1831,9 +1890,6 @@ public:
         rangeLinkButton.setTooltip("Link Start and End so the range moves without changing length");
         endSlider.setTooltip("Set the last step in the playback range");
         directionBox.setTooltip("Choose the sequencer playback direction; Once plays the range once per MIDI note-on.");
-        colourSlider.setTooltip("Choose the hue used by the steps and assigned target labels");
-        saturationSlider.setTooltip("Adjust the saturation of the sequencer colour");
-        luminanceSlider.setTooltip("Adjust only the luminance of the sequencer steps");
         attackSlider.setTooltip("Smooth the rising edge between sequence steps");
         releaseSlider.setTooltip("Smooth the falling edge between sequence steps");
         peakSlider.setTooltip("Move all steps toward neutral or full scale; 0% restores the original curve");
@@ -1846,16 +1902,34 @@ public:
             "Set how much of a step remains open in Short Gate mode");
         longGateSlider.setTooltip(
             "Set how much of a step remains open in Long Gate mode");
-        gateModeButtons[0].setTooltip("Gate the dry input signal while allowing effect tails to pass");
+        gateAttackSlider.setTooltip("Smooth the opening edge of each Gate pulse (ms time constant)");
+        gateReleaseSlider.setTooltip("Smooth the closing edge of each Gate pulse (ms time constant)");
+        gateModeButtons[0].setTooltip("Gate the input signal before the effect");
         gateModeButtons[1].setTooltip("Gate the effect signal only");
         gateModeButtons[2].setTooltip("Gate the complete output signal");
         gateModeButtons[3].setTooltip("Bypass Gate processing");
+
+        // These headings are painted, so give them invisible help hit areas
+        // with the same descriptions as their corresponding controls.
+        const std::array<juce::Component*, 2> headingControls
+        {{ &rateSlider, &directionBox }};
+        for (size_t i = 0; i < headingControls.size(); ++i)
+        {
+            auto& heading = headingHelpAreas[i];
+            auto* control = headingControls[i];
+            heading.setName(control->getName());
+            if (auto* tooltip = dynamic_cast<juce::TooltipClient*>(control))
+                heading.setTooltip(tooltip->getTooltip());
+            heading.setInterceptsMouseClicks(true, false);
+            addAndMakeVisible(heading);
+        }
 
         const auto configureTargetLabel = [](ParameterDragLabel& label,
                                              const juce::String& text,
                                              const juce::String& parameterId)
         {
             label.setText(text, juce::dontSendNotification);
+            label.setName(text);
             label.setJustificationType(juce::Justification::centred);
             label.setFont(juce::Font(juce::FontOptions(
                 10.5f, juce::Font::bold)));
@@ -1865,16 +1939,20 @@ public:
             label.setTooltip("Drag " + text
                              + " onto a sequencer target slot");
         };
-        configureTargetLabel(startLabel, "START", "sequencerStart");
-        configureTargetLabel(endLabel, "END", "sequencerEnd");
-        configureTargetLabel(attackLabel, "ATTACK", "sequencerAttack");
-        configureTargetLabel(releaseLabel, "RELEASE", "sequencerRelease");
-        configureTargetLabel(peakLabel, "DEPTH", "sequencerPeak");
-        configureTargetLabel(moveLabel, "OFFSET", "sequencerMove");
+        configureTargetLabel(startLabel, "START", vortex::sequencer::bankId("sequencerStart", bankIndex));
+        configureTargetLabel(endLabel, "END", vortex::sequencer::bankId("sequencerEnd", bankIndex));
+        configureTargetLabel(attackLabel, "SQ ATT", vortex::sequencer::bankId("sequencerAttack", bankIndex));
+        configureTargetLabel(releaseLabel, "SQ REL", vortex::sequencer::bankId("sequencerRelease", bankIndex));
+        configureTargetLabel(peakLabel, "DEPTH", vortex::sequencer::bankId("sequencerPeak", bankIndex));
+        configureTargetLabel(moveLabel, "OFFSET", vortex::sequencer::bankId("sequencerMove", bankIndex));
         configureTargetLabel(shortGateLabel, "SHORT",
                              "sequencerGateShortLength");
         configureTargetLabel(longGateLabel, "LONG",
                              "sequencerGateLongLength");
+        configureTargetLabel(gateAttackLabel, "GT ATT", "sequencerGateAttack");
+        configureTargetLabel(gateReleaseLabel, "GT REL", "sequencerGateRelease");
+        gateAttackLabel.setTooltip(gateAttackSlider.getTooltip());
+        gateReleaseLabel.setTooltip(gateReleaseSlider.getTooltip());
         startLabel.setTooltip(startSlider.getTooltip());
         endLabel.setTooltip(endSlider.getTooltip());
         attackLabel.setTooltip(attackSlider.getTooltip());
@@ -1898,25 +1976,24 @@ public:
         waveformBox.addItem("Square Double", 12);
         waveformBox.addItem("Pulse 75", 13);
         waveformBox.addItem("Pulse 75 Double", 14);
-        waveformBox.getProperties().set("midiLearnId", "sequencerWaveformAction");
-        userSequenceBox.getProperties().set("midiLearnId", "sequencerUserWaveformAction");
-        directionBox.getProperties().set("midiLearnId", "sequencerDirection");
         waveformBox.setTextWhenNothingSelected("WAVEFORM");
         waveformBox.onChange = [this]
         {
-            const int selected = waveformBox.getSelectedItemIndex();
-            if (selected >= 0)
-                processor.selectWaveform(selected);
+            processor.selectWaveform(waveformBox.getSelectedItemIndex(), true, bankIndex);
+            displayedWaveform = processor.getSelectedWaveform(bankIndex);
             grid.repaint();
         };
+        displayedWaveform = processor.getSelectedWaveform(bankIndex);
+        waveformBox.setSelectedItemIndex(displayedWaveform, juce::dontSendNotification);
 
         directionBox.addItem("Bounce", 2);
-        directionBox.addItem("Loop", 1);
+        directionBox.addItem("Forward", 1);
         directionBox.addItem("Once", 6);
         directionBox.addItem("Played", 4);
         directionBox.addItem("Random", 5);
         directionBox.addItem("Reverse", 3);
-        for (auto* box : { &waveformBox, &userSequenceBox, &directionBox })
+        const std::array<juce::ComboBox*, 3> sequenceBoxes { &waveformBox, &userSequenceBox, &directionBox };
+        for (auto* box : sequenceBoxes)
         {
             box->setJustificationType(juce::Justification::centred);
             box->setColour(juce::ComboBox::backgroundColourId,
@@ -1929,22 +2006,26 @@ public:
             box->getProperties().set("compactClosedCombo", true);
         }
         directionAttachment = std::make_unique<dca::SortedChoiceAttachment>(
-            *processor.parameters.getParameter("sequencerDirection"), directionBox);
+            *processor.parameters.getParameter(vortex::sequencer::bankId("sequencerDirection", bankIndex)), directionBox);
         hostSyncAttachment = std::make_unique<
             juce::AudioProcessorValueTreeState::ButtonAttachment>(
-                processor.parameters, "sequencerHostSync", hostSync);
-        enabledAttachment = std::make_unique<
-            juce::AudioProcessorValueTreeState::ButtonAttachment>(
-                processor.parameters, "sequencerEnabled", enabledButton);
-        enabledButton.onStateChange = [this]
+                processor.parameters, vortex::sequencer::bankId("sequencerHostSync", bankIndex), hostSync);
+        for (int choice = 0; choice < 3; ++choice)
+        {
+            const auto index = static_cast<size_t>(choice);
+            bankPowerAttachments[index] = std::make_unique<
+                juce::AudioProcessorValueTreeState::ButtonAttachment>(
+                    processor.parameters, vortex::sequencer::bankId("sequencerEnabled", choice), bankPowerButtons[index]);
+        }
+        bankPowerButtons[static_cast<size_t>(bankIndex)].onStateChange = [this]
         {
             updateSequencerControlEnablement();
         };
         updateSequencerControlEnablement();
         auto* bipolarParameter = processor.parameters.getParameter(
-            "sequencerBipolar");
+            vortex::sequencer::bankId("sequencerBipolar", bankIndex));
         auto* negativeParameter = processor.parameters.getParameter(
-            "sequencerUnipolarNegative");
+            vortex::sequencer::bankId("sequencerUnipolarNegative", bankIndex));
         jassert(bipolarParameter != nullptr && negativeParameter != nullptr);
         if (bipolarParameter != nullptr && negativeParameter != nullptr)
         {
@@ -1967,13 +2048,9 @@ public:
             negativeModeAttachment->sendInitialUpdate();
             syncPolarityFromParameters();
         }
-        hostSync.getProperties().set("midiLearnId", "sequencerHostSync");
-        enabledButton.getProperties().set("midiLearnId", "sequencerEnabled");
-        bipolarButton.getProperties().set("midiLearnId", "sequencerBipolar");
-        rangeLinkButton.getProperties().set("midiLearnId", "sequencerRangeLink");
         rangeLinkAttachment = std::make_unique<
             juce::AudioProcessorValueTreeState::ButtonAttachment>(
-                processor.parameters, "sequencerRangeLink", rangeLinkButton);
+                processor.parameters, vortex::sequencer::bankId("sequencerRangeLink", bankIndex), rangeLinkButton);
         if (auto* gateModeParameter = processor.parameters.getParameter(
                 "sequencerGateMode"))
         {
@@ -2018,6 +2095,16 @@ public:
         configureKnob(longGateSlider, 0.65, 0.95, 0.01);
         shortGateSlider.setDoubleClickReturnValue(true, 0.50);
         longGateSlider.setDoubleClickReturnValue(true, 0.90);
+        for (auto* slider : { &gateAttackSlider, &gateReleaseSlider })
+        {
+            configureKnob(*slider, 1.0, 100.0, 0.1);
+            slider->setDoubleClickReturnValue(true, 2.0);
+            slider->textFromValueFunction = [](double value)
+            {
+                return juce::String(value, std::abs(value - std::round(value)) < 0.0001 ? 0 : 1) + "ms";
+            };
+            slider->valueFromTextFunction = [](const juce::String& text) { return text.getDoubleValue(); };
+        }
         configureKnob(peakSlider, -1.0, 1.0, 0.001);
         configureKnob(moveSlider, -1.0, 1.0, 0.001);
         peakSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 56, 14);
@@ -2027,59 +2114,32 @@ public:
         peakSlider.setCentreDetent(0.0, 0.03);
         peakSlider.setDoubleClickReturnValue(true, 0.0);
         moveSlider.setCentreDetent(0.0, 0.03);
-        colourSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-        colourSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-        colourSlider.setRange(0.0, 1.0, 0.001);
-        colourSlider.setValue(0.5, juce::dontSendNotification);
-        colourSlider.onValueChange = [this] { updateAccent(); syncColourLockFromEdit(); };
-        colourSlider.setDoubleClickReturnValue(true, 0.5);
-        saturationSlider.setSliderStyle(
-            juce::Slider::RotaryHorizontalVerticalDrag);
-        saturationSlider.setTextBoxStyle(
-            juce::Slider::NoTextBox, false, 0, 0);
-        saturationSlider.setRange(0.0, 1.0, 0.001);
-        saturationSlider.setValue(0.5, juce::dontSendNotification);
-        saturationSlider.onValueChange = [this] { updateAccent(); syncColourLockFromEdit(); };
-        saturationSlider.setDoubleClickReturnValue(true, 0.5);
-        luminanceSlider.setSliderStyle(
-            juce::Slider::RotaryHorizontalVerticalDrag);
-        luminanceSlider.setTextBoxStyle(
-            juce::Slider::NoTextBox, false, 0, 0);
-        luminanceSlider.setRange(0.2, 1.0, 0.001);
-        luminanceSlider.setValue(0.5, juce::dontSendNotification);
-        luminanceSlider.onValueChange = [this] { updateAccent(); syncColourLockFromEdit(); };
-        luminanceSlider.setDoubleClickReturnValue(true, 0.5);
-
-        colourAttachment = makeSliderAttachment(
-            "sequencerHue", colourSlider);
-        saturationAttachment = makeSliderAttachment(
-            "sequencerSaturation", saturationSlider);
-        luminanceAttachment = makeSliderAttachment(
-            "sequencerLuminance", luminanceSlider);
-
-        rateAttachment = makeSliderAttachment("sequencerRate", rateSlider);
-        startAttachment = makeSliderAttachment("sequencerStart", startSlider);
-        endAttachment = makeSliderAttachment("sequencerEnd", endSlider);
-        attackAttachment = makeSliderAttachment("sequencerAttack", attackSlider);
-        releaseAttachment = makeSliderAttachment("sequencerRelease", releaseSlider);
-        peakAttachment = makeSliderAttachment("sequencerPeak", peakSlider);
-        moveAttachment = makeSliderAttachment("sequencerMove", moveSlider);
+        rateAttachment = makeSliderAttachment(vortex::sequencer::bankId("sequencerRate", bankIndex), rateSlider);
+        startAttachment = makeSliderAttachment(vortex::sequencer::bankId("sequencerStart", bankIndex), startSlider);
+        endAttachment = makeSliderAttachment(vortex::sequencer::bankId("sequencerEnd", bankIndex), endSlider);
+        attackAttachment = makeSliderAttachment(vortex::sequencer::bankId("sequencerAttack", bankIndex), attackSlider);
+        releaseAttachment = makeSliderAttachment(vortex::sequencer::bankId("sequencerRelease", bankIndex), releaseSlider);
+        peakAttachment = makeSliderAttachment(vortex::sequencer::bankId("sequencerPeak", bankIndex), peakSlider);
+        moveAttachment = makeSliderAttachment(vortex::sequencer::bankId("sequencerMove", bankIndex), moveSlider);
         shortGateAttachment = makeSliderAttachment(
             "sequencerGateShortLength", shortGateSlider);
         longGateAttachment = makeSliderAttachment(
             "sequencerGateLongLength", longGateSlider);
-        configureSavedReset(colourSlider, "sequencerHue");
-        configureSavedReset(saturationSlider, "sequencerSaturation");
-        configureSavedReset(luminanceSlider, "sequencerLuminance");
-        configureSavedReset(rateSlider, "sequencerRate");
-        configureSavedReset(startSlider, "sequencerStart");
-        configureSavedReset(endSlider, "sequencerEnd");
-        configureSavedReset(attackSlider, "sequencerAttack");
-        configureSavedReset(releaseSlider, "sequencerRelease");
-        configureSavedReset(peakSlider, "sequencerPeak");
-        configureSavedReset(moveSlider, "sequencerMove");
+        configureSavedReset(rateSlider, vortex::sequencer::bankId("sequencerRate", bankIndex));
+        configureSavedReset(startSlider, vortex::sequencer::bankId("sequencerStart", bankIndex));
+        configureSavedReset(endSlider, vortex::sequencer::bankId("sequencerEnd", bankIndex));
+        configureSavedReset(attackSlider, vortex::sequencer::bankId("sequencerAttack", bankIndex));
+        configureSavedReset(releaseSlider, vortex::sequencer::bankId("sequencerRelease", bankIndex));
+        configureSavedReset(peakSlider, vortex::sequencer::bankId("sequencerPeak", bankIndex));
+        configureSavedReset(moveSlider, vortex::sequencer::bankId("sequencerMove", bankIndex));
         configureSavedReset(shortGateSlider, "sequencerGateShortLength");
         configureSavedReset(longGateSlider, "sequencerGateLongLength");
+        gateAttackAttachment = makeSliderAttachment("sequencerGateAttack", gateAttackSlider);
+        gateReleaseAttachment = makeSliderAttachment("sequencerGateRelease", gateReleaseSlider);
+        configureSavedReset(gateAttackSlider, "sequencerGateAttack");
+        configureSavedReset(gateReleaseSlider, "sequencerGateRelease");
+        gateAttackSlider.updateText();
+        gateReleaseSlider.updateText();
         linkedRangeLength = juce::jmax(
             1, juce::roundToInt(endSlider.getValue()
                                - startSlider.getValue()));
@@ -2145,61 +2205,19 @@ public:
 
         grid.onSaveRequested = [this] { saveUserSequence(); };
         userSequenceBox.setTextWhenNothingSelected("USER");
-        userSequenceBox.onChange = [this]
-        {
-            const int selected = userSequenceBox.getSelectedItemIndex();
-            if (selected >= 0)
-                processor.selectUserSequence(selected);
-            grid.repaint();
-        };
+        userSequenceBox.onChange = [this] { loadSelectedUserSequence(); };
         refreshUserSequences();
         updateAccent();
-        colourLockButton.setToggleState(processor.isColourLocked(),
-                                        juce::dontSendNotification);
     }
 
     ~SequencerPanel() override
     {
+        sequenceFileChooser.reset();
         removeMouseListener(this);
         setLookAndFeel(nullptr);
     }
 
-    bool isSequenceChooserActive() const noexcept { return sequenceChooserActive; }
-    std::function<void()> onExternalDialogChanged;
-    void refreshComponentTheme(const templateTheme::Palette& palette)
-    {
-        patternMenuLookAndFeel.setThemePalette(palette);
-        grid.repaint(); targets.repaint(); repaint();
-    }
-    double getHue() const noexcept { return colourSlider.getValue(); }
     juce::Colour getAccent() const noexcept { return accent; }
-    bool isTargetAssigned(const juce::String& parameterId) const
-    {
-        const int requested = vortex::sequencer::targetChoiceForParameter(
-            parameterId);
-        if (requested <= 0)
-            return false;
-
-        for (int slot = 0; slot < vortex::sequencer::targetSlotCount;
-             ++slot)
-        {
-            auto* parameter = processor.parameters.getParameter(
-                vortex::sequencer::targetParameterId(slot));
-            if (parameter != nullptr
-                && juce::roundToInt(parameter->convertFrom0to1(
-                       parameter->getValue())) == requested)
-                return true;
-        }
-        return false;
-    }
-    double getSaturation() const noexcept
-    {
-        return saturationSlider.getValue();
-    }
-    double getLuminance() const noexcept
-    {
-        return luminanceSlider.getValue();
-    }
     bool getAnimate() const noexcept
     {
         return animateButton.getToggleState();
@@ -2211,31 +2229,24 @@ public:
         updateAnimatedControls();
     }
     std::function<void()> onAnimateChanged;
-    void setHue(double hue)
+    std::function<void(int)> onBankSelected;
+    bool isSequenceChooserActive() const noexcept { return sequenceChooserActive; }
+
+    void refreshComponentTheme(const templateTheme::Palette& palette)
     {
-        colourSlider.setValue(juce::jlimit(0.0, 1.0, hue),
-                              juce::dontSendNotification);
+        patternMenuLookAndFeel.setThemePalette(palette);
         updateAccent();
+        grid.repaint(); targets.repaint(); repaint();
     }
-    void setSaturation(double saturation)
-    {
-        saturationSlider.setValue(juce::jlimit(0.0, 1.0, saturation),
-                                  juce::dontSendNotification);
-        updateAccent();
-    }
-    void setLuminance(double luminance)
-    {
-        luminanceSlider.setValue(juce::jlimit(0.2, 1.0, luminance),
-                                 juce::dontSendNotification);
-        updateAccent();
-    }
+
     void updateTargetHighlights()
     {
         const auto update = [this](ParameterDragLabel& label)
         {
             const auto parameterId = label.parameterIdProvider != nullptr
                 ? label.parameterIdProvider() : juce::String();
-            label.setTargetAppearance(isTargetAssigned(parameterId), accent);
+            const int assignedBank = processor.assignedSequencerBank(vortex::sequencer::targetChoiceForParameter(parameterId));
+            label.setTargetAppearance(assignedBank >= 0, assignedBank >= 0 ? processor.sequencerColour(assignedBank) : accent);
         };
         update(startLabel);
         update(endLabel);
@@ -2245,40 +2256,27 @@ public:
         update(moveLabel);
         update(shortGateLabel);
         update(longGateLabel);
+        update(gateAttackLabel);
+        update(gateReleaseLabel);
     }
-    void visitMidiDepths(const std::function<void(juce::Component&,
-                         const juce::String&, juce::Rectangle<int>, bool)>& visit)
-    {
-        if (targets.isShowing()) targets.visitMidiDepths(visit);
-    }
-
     void timerTick()
     {
-        const int requestedWave = processor.getMidiWaveformIndex();
-        if (requestedWave >= 0 && requestedWave < waveformBox.getNumItems())
+        if (displayedWaveform != processor.getSelectedWaveform(bankIndex))
         {
-            if (requestedWave != waveformBox.getSelectedItemIndex())
-                waveformBox.setSelectedItemIndex(requestedWave,
-                    juce::dontSendNotification);
-            if (userSequenceBox.getSelectedItemIndex() >= 0)
-                userSequenceBox.setSelectedId(0, juce::dontSendNotification);
+            displayedWaveform = processor.getSelectedWaveform(bankIndex);
+            waveformBox.setSelectedItemIndex(displayedWaveform, juce::dontSendNotification);
         }
-        const int requestedUser = processor.getMidiUserIndex();
-        if (requestedUser >= 0)
+        const auto now = juce::Time::getMillisecondCounter();
+        if (now - lastUserRefresh >= 500u && !userSequenceBox.isPopupActive())
         {
-            if (requestedUser != userSequenceBox.getSelectedItemIndex())
-            {
-                refreshUserSequences();
-                if (requestedUser < userSequenceBox.getNumItems())
-                    userSequenceBox.setSelectedItemIndex(requestedUser,
-                        juce::dontSendNotification);
-            }
-            if (waveformBox.getSelectedItemIndex() >= 0)
-                waveformBox.setSelectedId(0, juce::dontSendNotification);
+            lastUserRefresh = now;
+            refreshUserSequences();
         }
-        const bool locked = processor.isColourLocked();
-        if (locked != colourLockButton.getToggleState())
-            colourLockButton.setToggleState(locked, juce::dontSendNotification);
+        if (displayedUserSequence != processor.getSelectedUserSequence(bankIndex))
+        {
+            displayedUserSequence = processor.getSelectedUserSequence(bankIndex);
+            userSequenceBox.setSelectedItemIndex(userSequenceFiles.indexOf(displayedUserSequence), juce::dontSendNotification);
+        }
         updateSequencerControlEnablement();
         if (! updatingPolarityParameters)
             syncPolarityFromParameters();
@@ -2291,24 +2289,10 @@ public:
 
     void paint(juce::Graphics& graphics) override
     {
-        const auto surround = surroundColour != nullptr
-            ? surroundColour() : templateTheme::colour(processor.componentPalette(), templateTheme::surroundTop);
-        graphics.setColour(surround);
-        graphics.fillRoundedRectangle(getLocalBounds().toFloat(), 12.0f);
-        // One shared picture, clipped to this independent lower background.
-        // At 0% THEME the image is full strength; at 50% it disappears.
-        const float imageStrength = themePercent != nullptr
-            ? vortexImageBlend(themePercent()) : 0.0f;
-        // The shared image starts at global y=52 and ends at global y=522.
-        // This panel begins at global y=276, so draw the full image shifted
-        // upwards by 224 px; clipping reveals only its lower portion.
-        drawAquaVortexTexture(graphics, vortexBackdrop,
-                              getLocalBounds().toFloat(),
-                              { 0.0f, -224.0f,
-                                static_cast<float>(getWidth()), 470.0f },
-                              12.0f, imageStrength);
-        // Fully opaque inner control panels; no artwork bleeds through.
-        const auto panelColour = templateTheme::colour(processor.componentPalette(), templateTheme::sequencerPanelBackground);
+        if (paintSurround != nullptr)
+            paintSurround(graphics, getLocalBounds().toFloat());
+        const auto panelColour = templateTheme::colour(
+            templateTheme::getPalette(getLookAndFeel()), templateTheme::sequencerPanelBackground);
         const auto drawPanel = [this, &graphics, panelColour](juce::Rectangle<float> area)
         {
             graphics.setColour(panelColour);
@@ -2318,66 +2302,85 @@ public:
         };
         drawPanel({ 10.0f, 10.0f, static_cast<float>(getWidth() - 20), 68.0f });
         drawPanel({ 10.0f, 84.0f, static_cast<float>(getWidth() - 20), 152.0f });
-        graphics.setColour(sequencerControlsEnabled
-            ? templateTheme::ink(*this, knobLabelColour) : templateTheme::ink(*this, knobLabelColour).darker(0.48f));
+        graphics.setColour(timingControlsEnabled
+            ? templateTheme::ink(*this, knobLabelColour) : sequencerDisabledText(*this));
         graphics.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-        graphics.drawText("RATE", 243, 11, 60, 13,
+        graphics.drawText("RATE", 301, 11, 52, 13,
                           juce::Justification::centred);
-        graphics.drawText("DIRECTION", 443, 11, 106, 13,
+        graphics.drawText("DIRECTION", 472, 11, 100, 13,
                           juce::Justification::centred);
-        graphics.drawText("HUE", 773, 11, 46, 13,
+        graphics.setColour(sequencerControlsEnabled
+            ? templateTheme::ink(*this, knobLabelColour) : sequencerDisabledText(*this));
+        graphics.drawText("STEPS", 12, 190, 58, 13,
                           juce::Justification::centred);
-        graphics.drawText("SAT", 815, 11, 38, 13,
-                          juce::Justification::centred);
-        graphics.drawText("LUM", 853, 11, 38, 13,
-                          juce::Justification::centred);
-        graphics.drawText("STEPS", 16, 190, 68, 13,
-                          juce::Justification::centred);
-        graphics.drawText("GATE", 82, 190, 68, 13,
+        graphics.setColour(gateControlsEnabled
+            ? templateTheme::ink(*this, knobLabelColour) : sequencerDisabledText(*this));
+        graphics.drawText("GATE", 70, 190, 62, 13,
                           juce::Justification::centred);
     }
 
     void resized() override
     {
-        hostSync.setBounds(24, 14, 88, 24);
-        animateButton.setBounds(150, 14, 68, 24);
-        waveformBox.setBounds(23, 45, 90, 20);
-        userSequenceBox.setBounds(139, 45, 90, 20);
-        rateSlider.setBounds(251, 26, 44, 48);
-        startLabel.setBounds(299, 11, 60, 13);
-        startSlider.setBounds(307, 26, 44, 48);
-        rangeLinkButton.setBounds(358, 33, 18, 18);
-        endLabel.setBounds(379, 11, 60, 13);
-        endSlider.setBounds(387, 26, 44, 48);
-        directionBox.setBounds(451, 33, 90, 20);
-        shortGateLabel.setBounds(553, 11, 60, 13);
-        shortGateSlider.setBounds(561, 26, 44, 48);
-        longGateLabel.setBounds(611, 11, 60, 13);
-        longGateSlider.setBounds(619, 26, 44, 48);
+        for (int choice = 0; choice < 3; ++choice)
+        {
+            const auto index = static_cast<size_t>(choice);
+            bankPowerButtons[index].setBounds(16, 17 + choice * 20, 16, 16);
+            bankButtons[index].setBounds(34, 15 + choice * 20, 64, 18);
+        }
+        hostSync.setBounds(100, 14, 88, 24);
+        animateButton.setBounds(220, 14, 68, 24);
+        waveformBox.setBounds(99, 45, 90, 20);
+        userSequenceBox.setBounds(210, 45, 90, 20);
+        headingHelpAreas[0].setBounds(301, 11, 52, 13);
+        headingHelpAreas[1].setBounds(472, 11, 100, 13);
+        rateSlider.setBounds(305, 26, 44, 48);
+        startLabel.setBounds(353, 11, 52, 13);
+        startSlider.setBounds(357, 26, 44, 48);
+        rangeLinkButton.setBounds(402, 33, 18, 18);
+        endLabel.setBounds(419, 11, 52, 13);
+        endSlider.setBounds(423, 26, 44, 48);
+        directionBox.setBounds(477, 33, 90, 20);
+        shortGateLabel.setBounds(656, 11, 56, 13);
+        shortGateSlider.setBounds(662, 26, 44, 48);
+        longGateLabel.setBounds(714, 11, 56, 13);
+        longGateSlider.setBounds(720, 26, 44, 48);
+        gateAttackLabel.setBounds(771, 11, 58, 13);
+        gateAttackSlider.setBounds(774, 26, 52, 48);
+        gateReleaseLabel.setBounds(829, 11, 58, 13);
+        gateReleaseSlider.setBounds(832, 26, 52, 48);
+        // Four headerless radio rows before the Gate knobs.
+        // The shared 10 px ring and 9 px label stay intact; only row pitch is compacted.
         for (std::size_t i = 0; i < gateModeButtons.size(); ++i)
-            gateModeButtons[i].setBounds(686, 12 + static_cast<int>(i) * 16, 76, 16);
-        colourSlider.setBounds(781, 29, 30, 30);
-        saturationSlider.setBounds(819, 29, 30, 30);
-        luminanceSlider.setBounds(857, 29, 30, 30);
-        colourLockButton.setBounds(885, 10, 14, 14);
-        enabledButton.setBounds(20, 88, 34, 24);
-        bipolarButton.setBounds(56, 88, 84, 24);
-        attackLabel.setBounds(16, 118, 68, 13);
-        releaseLabel.setBounds(82, 118, 68, 13);
-        peakLabel.setBounds(149, 93, 64, 13);
-        moveLabel.setBounds(149, 161, 64, 13);
-        attackSlider.setBounds(24, 131, 52, 49);
-        releaseSlider.setBounds(90, 131, 52, 49);
-        peakSlider.setBounds(153, 107, 56, 40);
-        moveSlider.setBounds(153, 175, 56, 40);
-        nudgeLeft.setBounds(27, 204, 20, 20);
-        nudgeRight.setBounds(53, 204, 20, 20);
-        gateNudgeLeft.setBounds(93, 204, 20, 20);
-        gateNudgeRight.setBounds(119, 204, 20, 20);
-        grid.setBounds(210, 92, 554, 136);
-        targets.setBounds(774, 92, getWidth() - 792, 136);
+            gateModeButtons[i].setBounds(586, 12 + static_cast<int>(i) * 16, 68, 16);
+        bipolarButton.setBounds(12, 88, 118, 24);
+        // Anchor every polarity caption to the centred UNIPOLAR + layout.
+        // The LED and text origin must not move as the mode changes.
+        const juce::Font polarityFont(juce::FontOptions(10.5f, juce::Font::bold));
+        const float polarityCaptionWidth = juce::GlyphArrangement::getStringWidth(
+            polarityFont, "UNIPOLAR +");
+        const float polarityLedDiameter = dca::compactRadio::labelLedDiameter(bipolarButton);
+        const float polarityContentX = static_cast<float>(bipolarButton.getWidth()) * 0.5f
+            - (polarityLedDiameter + 5.0f + polarityCaptionWidth) * 0.5f;
+        bipolarButton.getProperties().set("fixedLedCentreX",
+            polarityContentX + polarityLedDiameter * 0.5f);
+        attackLabel.setBounds(12, 118, 58, 13);
+        releaseLabel.setBounds(70, 118, 62, 13);
+        peakLabel.setBounds(135, 93, 58, 13);
+        moveLabel.setBounds(135, 167, 58, 13);
+        attackSlider.setBounds(15, 131, 52, 49);
+        releaseSlider.setBounds(75, 131, 52, 49);
+        peakSlider.setBounds(137, 107, 56, 40);
+        moveSlider.setBounds(137, 181, 56, 40);
+        nudgeLeft.setBounds(18, 204, 20, 20);
+        nudgeRight.setBounds(44, 204, 20, 20);
+        gateNudgeLeft.setBounds(78, 204, 20, 20);
+        gateNudgeRight.setBounds(104, 204, 20, 20);
+        grid.setBounds(194, 92, 554, 136);
+        targets.setBounds(754, 92, getWidth() - 772, 136);
     }
 
+    void visitMidiTargetDials(const std::function<void(juce::Component&, const juce::String&, juce::Rectangle<int>, bool)>& visit)
+    { if (targets.isShowing()) targets.visitMidiTargetDials(visit); }
 private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     void setPolarityMode(int polarityMode)
@@ -2402,9 +2405,9 @@ private:
     void syncPolarityFromParameters()
     {
         const auto* bipolar = processor.parameters.getRawParameterValue(
-            "sequencerBipolar");
+            vortex::sequencer::bankId("sequencerBipolar", bankIndex));
         const auto* negative = processor.parameters.getRawParameterValue(
-            "sequencerUnipolarNegative");
+            vortex::sequencer::bankId("sequencerUnipolarNegative", bankIndex));
         const bool isBipolar = bipolar != nullptr && bipolar->load() >= 0.5f;
         const bool isNegative = ! isBipolar && negative != nullptr
             && negative->load() >= 0.5f;
@@ -2441,6 +2444,7 @@ private:
         for (std::size_t i = 0; i < gateModeButtons.size(); ++i)
             gateModeButtons[i].setToggleState(static_cast<int>(i) == gateMode,
                                                juce::dontSendNotification);
+        updateSequencerControlEnablement();
     }
 
     void syncGateModeFromParameter()
@@ -2480,11 +2484,10 @@ private:
             return false;
         };
         juce::String controlTitle;
-        const std::array<juce::Slider*, 12> sequencerSliders
+        const std::array<juce::Slider*, 11> sequencerSliders
         {{ &rateSlider, &startSlider, &endSlider,
            &attackSlider, &releaseSlider, &peakSlider,
-           &moveSlider, &colourSlider, &saturationSlider,
-           &luminanceSlider, &shortGateSlider, &longGateSlider }};
+           &moveSlider, &shortGateSlider, &longGateSlider, &gateAttackSlider, &gateReleaseSlider }};
         for (auto* slider : sequencerSliders)
             if (isWithin(event.eventComponent, *slider))
             {
@@ -2508,7 +2511,7 @@ private:
                             title = label->getText().trim();
                     if (title.isEmpty())
                         title = "Sequencer";
-                    showHelp(title.toUpperCase() + "\n" + tooltip);
+                    showHelp(parameterHelp(title, tooltip));
                     return;
                 }
             }
@@ -2533,28 +2536,50 @@ private:
 
     void updateSequencerControlEnablement()
     {
-        const bool shouldEnable = enabledButton.getToggleState();
-        if (sequencerControlsEnabled == shouldEnable)
+        const auto* master = processor.parameters.getRawParameterValue("sequencerMasterEnabled");
+        const auto* bank = processor.parameters.getRawParameterValue(
+            vortex::sequencer::bankId("sequencerEnabled", bankIndex));
+        const bool shouldEnable = master != nullptr && master->load() >= 0.5f
+            && bank != nullptr && bank->load() >= 0.5f;
+        const bool gateOn = displayedGateMode >= 0 && displayedGateMode != 3;
+        const bool timingOn = shouldEnable || (bankIndex == 0 && gateOn);
+        if (controlEnablementInitialized && sequencerControlsEnabled == shouldEnable
+            && timingControlsEnabled == timingOn && gateControlsEnabled == gateOn)
             return;
 
+        controlEnablementInitialized = true;
         sequencerControlsEnabled = shouldEnable;
-        const std::array<juce::Component*, 37> controls
-        {{ &hostSync, &bipolarButton, &animateButton, &gateModeButtons[0], &gateModeButtons[1],
-           &gateModeButtons[2], &gateModeButtons[3],
-           &waveformBox, &userSequenceBox, &directionBox,
-           &rateSlider, &startSlider, &endSlider, &attackSlider,
-           &releaseSlider, &peakSlider, &moveSlider, &colourSlider,
-           &saturationSlider, &luminanceSlider,
-           &startLabel, &endLabel, &attackLabel, &releaseLabel,
-           &peakLabel, &moveLabel, &shortGateLabel, &longGateLabel,
-           &nudgeLeft, &nudgeRight, &gateNudgeLeft, &gateNudgeRight,
-           &rangeLinkButton, &shortGateSlider, &longGateSlider,
-           &grid, &targets }};
-        for (auto* control : controls)
+        timingControlsEnabled = timingOn;
+        gateControlsEnabled = gateOn;
+        const auto setState = [](juce::Component& control, bool editable, bool lit, bool iconOnly = false)
         {
-            control->setEnabled(shouldEnable);
-            control->setAlpha(shouldEnable ? 1.0f : 0.48f);
-        }
+            control.getProperties().set("sequencerDimmed", ! lit);
+            control.setEnabled(editable);
+            // Text is drawn with the common disabled ink; only icon-only controls
+            // use component opacity. Gate controls remain editable even when dim.
+            control.setAlpha(! lit && iconOnly ? sequencerDisabledOpacity : 1.0f);
+            control.repaint();
+        };
+        for (auto* control : std::array<juce::Component*, 8> {{
+            &hostSync, &directionBox, &rateSlider, &startSlider, &endSlider,
+            &startLabel, &endLabel, &rangeLinkButton }})
+            setState(*control, timingOn, timingOn, control == &rangeLinkButton);
+        for (auto* control : std::array<juce::Component*, 15> {{
+            &bipolarButton, &animateButton, &waveformBox, &userSequenceBox,
+            &attackSlider, &releaseSlider, &peakSlider, &moveSlider,
+            &attackLabel, &releaseLabel, &peakLabel, &moveLabel,
+            &nudgeLeft, &nudgeRight, &targets }})
+            setState(*control, shouldEnable, shouldEnable,
+                     control == &nudgeLeft || control == &nudgeRight);
+        for (auto* control : std::array<juce::Component*, 10> {{
+            &gateNudgeLeft, &gateNudgeRight, &shortGateLabel, &longGateLabel,
+            &shortGateSlider, &longGateSlider, &gateAttackLabel, &gateReleaseLabel,
+            &gateAttackSlider, &gateReleaseSlider }})
+            setState(*control, true, gateOn,
+                     control == &gateNudgeLeft || control == &gateNudgeRight);
+        // The shared grid paints its modulation and Gate rows independently.
+        for (auto& button : gateModeButtons)
+            setState(button, true, true);
         repaint();
     }
 
@@ -2574,8 +2599,6 @@ private:
     {
         if (processor.isMidiLearnTarget(id))
             slider.getProperties().set("midiLearnId", id);
-        else
-            slider.getProperties().set("themeLiteralIndicator", true);
         return std::make_unique<SliderAttachment>(processor.parameters,
                                                    id, slider);
     }
@@ -2583,12 +2606,13 @@ private:
     void configureSavedReset(DetentedSlider& slider, juce::String id)
     {
         if (auto* parameter = processor.parameters.getParameter(id))
-            slider.onInitReset = [parameter]
+        {
+            const double initValue = parameter->convertFrom0to1(parameter->getDefaultValue());
+            slider.onInitReset = [&slider, initValue]
             {
-                parameter->beginChangeGesture();
-                parameter->setValueNotifyingHost(parameter->getDefaultValue());
-                parameter->endChangeGesture();
+                slider.setValue(initValue, juce::sendNotificationSync);
             };
+        }
         slider.onSavedStateReset = [this, &slider, id = std::move(id)]
         {
             const auto saved = processor.getSavedParameterValue(id);
@@ -2599,37 +2623,10 @@ private:
         };
     }
 
-    void syncColourLockFromEdit()
-    {
-        if (restoringColourProgrammatically)
-            return;
-        const auto defaults = processor.getColourDefaults();
-        const bool matches = processor.hasSavedColourDefault()
-            && std::abs(colourSlider.getValue() - defaults[0]) < 0.0006
-            && std::abs(saturationSlider.getValue() - defaults[1]) < 0.0006
-            && std::abs(luminanceSlider.getValue() - defaults[2]) < 0.0006;
-        processor.setColourLocked(matches);
-        colourLockButton.setToggleState(matches, juce::dontSendNotification);
-    }
-
     void updateAccent()
     {
-        // Target labels and the three colour controls must remain readable.
-        // LUM deliberately affects only the step display.
-        accent = juce::Colour::fromHSV(
-            static_cast<float>(colourSlider.getValue()),
-            static_cast<float>(saturationSlider.getValue()),
-            0.72f, 1.0f);
-        const auto stepAccent = juce::Colour::fromHSV(
-            static_cast<float>(colourSlider.getValue()),
-            static_cast<float>(saturationSlider.getValue()),
-            static_cast<float>(luminanceSlider.getValue()), 1.0f);
-        colourSlider.setColour(juce::Slider::rotarySliderFillColourId, accent);
-        saturationSlider.setColour(juce::Slider::rotarySliderFillColourId,
-                                   accent);
-        luminanceSlider.setColour(juce::Slider::rotarySliderFillColourId,
-                                  accent);
-        grid.setAccent(stepAccent);
+        accent = processor.sequencerColour(bankIndex);
+        grid.setAccent(accent);
         updateTargetHighlights();
         repaint();
     }
@@ -2661,79 +2658,38 @@ private:
                 slider.repaint();
             }
         };
-        update(attackSlider, "sequencerAttack");
-        update(releaseSlider, "sequencerRelease");
-        update(peakSlider, "sequencerPeak");
-        update(moveSlider, "sequencerMove");
-        update(startSlider, "sequencerStart");
-        update(endSlider, "sequencerEnd");
+        update(attackSlider, vortex::sequencer::bankId("sequencerAttack", bankIndex));
+        update(releaseSlider, vortex::sequencer::bankId("sequencerRelease", bankIndex));
+        update(peakSlider, vortex::sequencer::bankId("sequencerPeak", bankIndex));
+        update(moveSlider, vortex::sequencer::bankId("sequencerMove", bankIndex));
+        update(startSlider, vortex::sequencer::bankId("sequencerStart", bankIndex));
+        update(endSlider, vortex::sequencer::bankId("sequencerEnd", bankIndex));
         update(shortGateSlider, "sequencerGateShortLength");
         update(longGateSlider, "sequencerGateLongLength");
+        update(gateAttackSlider, "sequencerGateAttack");
+        update(gateReleaseSlider, "sequencerGateRelease");
     }
 
     void refreshUserSequences()
     {
-        processor.refreshUserSequences();
-        const auto selectedText = userSequenceBox.getText();
-        userSequenceFiles.clear();
-        const auto directory = VortexAudioProcessor::getSequencesDirectory();
-        directory.createDirectory();
-        directory.findChildFiles(userSequenceFiles, juce::File::findFiles,
-                                 false, "*.vortexseq");
-        std::sort(userSequenceFiles.begin(), userSequenceFiles.end(),
-            [](const juce::File& left, const juce::File& right)
-            {
-                return left.getFileNameWithoutExtension().compareNatural(
-                           right.getFileNameWithoutExtension(), true) < 0;
-            });
+        auto files = processor.listUserSequences();
+        if (files == userSequenceFiles) return;
+        userSequenceFiles = std::move(files);
         userSequenceBox.clear(juce::dontSendNotification);
         for (int index = 0; index < userSequenceFiles.size(); ++index)
-            userSequenceBox.addItem(
-                userSequenceFiles[index].getFileNameWithoutExtension(),
-                index + 1);
+            userSequenceBox.addItem(userSequenceFiles[index].getFileNameWithoutExtension(), index + 1);
         userSequenceBox.setTextWhenNothingSelected("USER");
-        for (int index = 0; index < userSequenceBox.getNumItems(); ++index)
-            if (userSequenceBox.getItemText(index) == selectedText)
-            {
-                userSequenceBox.setSelectedItemIndex(index,
-                    juce::dontSendNotification);
-                break;
-            }
+        displayedUserSequence = processor.getSelectedUserSequence(bankIndex);
+        userSequenceBox.setSelectedItemIndex(userSequenceFiles.indexOf(displayedUserSequence), juce::dontSendNotification);
     }
 
     void loadSelectedUserSequence()
     {
-        const int index = userSequenceBox.getSelectedId() - 1;
-        if (! juce::isPositiveAndBelow(index, userSequenceFiles.size()))
-            return;
-        const auto xml = juce::XmlDocument::parse(userSequenceFiles[index]);
-        if (xml == nullptr || ! xml->hasTagName("VortexSequence"))
-            return;
-        if (xml->hasAttribute("gateShort"))
-            shortGateSlider.setValue(
-                xml->getDoubleAttribute("gateShort", 0.50),
-                juce::sendNotificationSync);
-        if (xml->hasAttribute("gateLong"))
-            longGateSlider.setValue(
-                xml->getDoubleAttribute("gateLong", 0.90),
-                juce::sendNotificationSync);
-        for (auto* stepElement : xml->getChildWithTagNameIterator("Step"))
-        {
-            const int step = stepElement->getIntAttribute("index", -1);
-            if (! juce::isPositiveAndBelow(step,
-                                           vortex::sequencer::stepCount))
-                continue;
-            setParameterActualValue(processor.parameters.getParameter(
-                vortex::sequencer::stepParameterId(step)),
-                static_cast<float>(stepElement->getDoubleAttribute("value", 1.0)));
-            if (stepElement->hasAttribute("gate"))
-                setParameterActualValue(processor.parameters.getParameter(
-                    vortex::sequencer::gateStepParameterId(step)),
-                    static_cast<float>(stepElement->getDoubleAttribute(
-                        "gate", static_cast<double>(
-                            static_cast<int>(
-                                vortex::sequencer::GateStepMode::rest)))));
-        }
+        const int index = userSequenceBox.getSelectedItemIndex();
+        if (juce::isPositiveAndBelow(index, userSequenceFiles.size()))
+            processor.selectUserSequence(userSequenceFiles[index], true, bankIndex);
+        displayedUserSequence = processor.getSelectedUserSequence(bankIndex);
+        userSequenceBox.setSelectedItemIndex(userSequenceFiles.indexOf(displayedUserSequence), juce::dontSendNotification);
         grid.repaint();
     }
 
@@ -2741,7 +2697,6 @@ private:
     {
         if (sequenceChooserActive) return;
         sequenceChooserActive = true;
-        if (onExternalDialogChanged) onExternalDialogChanged();
         sequenceFileChooser = std::make_unique<juce::FileChooser>(
             "Save Vortex User Sequence",
             VortexAudioProcessor::getSequencesDirectory()
@@ -2752,59 +2707,66 @@ private:
                 | juce::FileBrowserComponent::canSelectFiles,
             [safeThis](const juce::FileChooser& chooser)
             {
-                if (safeThis == nullptr)
-                    return;
-                safeThis->sequenceChooserActive = false;
-                if (safeThis->onExternalDialogChanged) safeThis->onExternalDialogChanged();
-                auto file = chooser.getResult();
-                if (file == juce::File())
-                    return;
-                if (! file.hasFileExtension(".vortexseq"))
-                    file = file.withFileExtension(".vortexseq");
-                auto xml = std::make_unique<juce::XmlElement>(
-                    "VortexSequence");
-                xml->setAttribute("gateShort",
-                    safeThis->shortGateSlider.getValue());
-                xml->setAttribute("gateLong",
-                    safeThis->longGateSlider.getValue());
-                for (int step = 0; step < vortex::sequencer::stepCount;
-                     ++step)
+                const auto chosenFile = chooser.getResult();
+                juce::MessageManager::callAsync([safeThis, chosenFile]() mutable
                 {
-                    auto* element = xml->createNewChildElement("Step");
-                    element->setAttribute("index", step);
-                    const auto read = [&safeThis](const juce::String& id)
+                    if (safeThis == nullptr)
+                        return;
+                    safeThis->sequenceChooserActive = false;
+                    safeThis->sequenceFileChooser.reset();
+                    auto file = chosenFile;
+                    if (file == juce::File())
+                        return;
+                    if (! file.hasFileExtension(".vortexseq"))
+                        file = file.withFileExtension(".vortexseq");
+                    auto xml = std::make_unique<juce::XmlElement>(
+                        "VortexSequence");
+                    xml->setAttribute("gateShort",
+                        safeThis->shortGateSlider.getValue());
+                    xml->setAttribute("gateLong",
+                        safeThis->longGateSlider.getValue());
+                    xml->setAttribute("gateAttack", safeThis->gateAttackSlider.getValue());
+                    xml->setAttribute("gateRelease", safeThis->gateReleaseSlider.getValue());
+                    for (int step = 0; step < vortex::sequencer::stepCount;
+                         ++step)
                     {
-                        auto* parameter = safeThis->processor.parameters
-                            .getParameter(id);
-                        return parameter != nullptr
-                            ? parameter->convertFrom0to1(parameter->getValue())
-                            : 0.0f;
-                    };
-                    element->setAttribute("value", read(
-                        vortex::sequencer::stepParameterId(step)));
-                    element->setAttribute("gate", read(
-                        vortex::sequencer::gateStepParameterId(step)));
-                }
-                if (xml->writeTo(file))
-                    safeThis->refreshUserSequences();
-                safeThis->sequenceFileChooser.reset();
+                        auto* element = xml->createNewChildElement("Step");
+                        element->setAttribute("index", step);
+                        const auto read = [&safeThis](const juce::String& id)
+                        {
+                            auto* parameter = safeThis->processor.parameters
+                                .getParameter(id);
+                            return parameter != nullptr
+                                ? parameter->convertFrom0to1(parameter->getValue())
+                                : 0.0f;
+                        };
+                        element->setAttribute("value", read(
+                            vortex::sequencer::stepParameterId(step, safeThis->bankIndex)));
+                        element->setAttribute("gate", read(
+                            vortex::sequencer::gateStepParameterId(step)));
+                    }
+                    if (xml->writeTo(file))
+                        safeThis->refreshUserSequences();
+                });
             });
     }
 
     VortexAudioProcessor& processor;
-    std::function<juce::Colour()> surroundColour;
-    std::function<float()> themePercent;
-    juce::Image vortexBackdrop;
+    const int bankIndex;
+    std::function<void(juce::Graphics&, juce::Rectangle<float>)> paintSurround;
     std::function<void(const juce::String&)> showHelp;
     LookAndFeel patternMenuLookAndFeel { true };
     StepGrid grid;
     TargetList targets;
     dca::compactRadio::LedLabelToggle hostSync;
-    dca::compactRadio::LedLabelToggle enabledButton;
     dca::compactRadio::LedLabelToggle bipolarButton;
     dca::compactRadio::LedLabelToggle animateButton;
     std::array<dca::compactRadio::LedLabelToggle, 4> gateModeButtons;
+    std::array<dca::compactRadio::LedLabelToggle, 3> bankButtons, bankPowerButtons;
     juce::ToggleButton rangeLinkButton;
+    juce::uint32 lastUserRefresh = 0;
+    int displayedWaveform = -1;
+    juce::File displayedUserSequence;
     SteppedComboBox waveformBox;
     SteppedComboBox userSequenceBox;
     SteppedComboBox directionBox;
@@ -2821,6 +2783,8 @@ private:
     DetentedSlider moveSlider;
     DetentedSlider shortGateSlider;
     DetentedSlider longGateSlider;
+    DetentedSlider gateAttackSlider, gateReleaseSlider;
+    std::array<juce::Label, 2> headingHelpAreas;
     ParameterDragLabel startLabel;
     ParameterDragLabel endLabel;
     ParameterDragLabel attackLabel;
@@ -2829,21 +2793,16 @@ private:
     ParameterDragLabel moveLabel;
     ParameterDragLabel shortGateLabel;
     ParameterDragLabel longGateLabel;
-    DetentedSlider colourSlider;
-    DetentedSlider saturationSlider;
-    DetentedSlider luminanceSlider;
-    juce::ToggleButton colourLockButton;
-    bool restoringColourProgrammatically = false;
+    ParameterDragLabel gateAttackLabel, gateReleaseLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>
-        hostSyncAttachment, enabledAttachment,
-        rangeLinkAttachment;
+        hostSyncAttachment, rangeLinkAttachment;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, 3> bankPowerAttachments;
     std::unique_ptr<juce::ParameterAttachment> bipolarModeAttachment,
         negativeModeAttachment, gateModeAttachment;
     std::unique_ptr<dca::SortedChoiceAttachment> directionAttachment;
     std::unique_ptr<SliderAttachment> rateAttachment, startAttachment,
         endAttachment, attackAttachment, releaseAttachment, peakAttachment,
-        moveAttachment, colourAttachment, saturationAttachment,
-        luminanceAttachment, shortGateAttachment, longGateAttachment;
+        moveAttachment, shortGateAttachment, longGateAttachment, gateAttackAttachment, gateReleaseAttachment;
     juce::Array<juce::File> userSequenceFiles;
     std::unique_ptr<juce::FileChooser> sequenceFileChooser;
     bool sequenceChooserActive = false;
@@ -2855,6 +2814,9 @@ private:
     bool updatingGateModeParameter = false;
     bool updatingLinkedRange = false;
     bool sequencerControlsEnabled = true;
+    bool timingControlsEnabled = true;
+    bool gateControlsEnabled = true;
+    bool controlEnablementInitialized = false;
 };
 
 void VortexAudioProcessorEditor::TwoLineHelpLabel::paint(juce::Graphics& g)
@@ -3009,6 +2971,63 @@ void VortexAudioProcessorEditor::ParameterDragLabel::refreshThemeColour()
 void VortexAudioProcessorEditor::ParameterDragLabel::paint(
     juce::Graphics& graphics)
 {
+    if (findParentComponentOfClass<SequencerPanel>() != nullptr)
+    {
+        const auto parameterId = parameterIdProvider != nullptr
+            ? parameterIdProvider() : juce::String();
+        const bool draggable = vortex::sequencer::targetChoiceForParameter(
+            parameterId) > 0;
+        if (! draggable)
+        {
+            if (! dragHandleOnly)
+                juce::Label::paint(graphics);
+            return;
+        }
+
+        auto colour = targetAssigned ? targetAccent : templateTheme::ink(*this, knobLabelColour);
+        if (sequencerDimmed(*this))
+            colour = sequencerDisabledText(*this);
+        else if (! isEnabled())
+            colour = colour.darker(0.42f);
+
+        const auto caption = dragHandleOnly ? juce::String()
+                                            : getText().trim();
+        graphics.setColour(colour);
+        const auto labelFont = getFont();
+        graphics.setFont(labelFont);
+        if (caption.isEmpty())
+        {
+            graphics.drawFittedText("::", getLocalBounds(),
+                                    juce::Justification::centred, 1, 0.72f);
+            return;
+        }
+
+        // Keep the caption itself centred over its knob.  The drag marker belongs
+        // to this same label component, but sits one measured space outside the
+        // centred caption so it cannot pull the visible control name sideways.
+        graphics.drawFittedText(caption, getLocalBounds(),
+                                getJustificationType(), 1, 0.72f);
+        const float captionWidth = juce::GlyphArrangement::getStringWidth(
+            labelFont, caption);
+        const float markerAdvance = juce::GlyphArrangement::getStringWidth(
+            labelFont, "::");
+        const float gap = juce::GlyphArrangement::getStringWidth(labelFont, " ");
+        const float captionLeft = static_cast<float>(getWidth()) * 0.5f
+                                - captionWidth * 0.5f;
+        const float markerX = dragHandleRight
+            ? captionLeft + captionWidth + gap
+            : captionLeft - gap - markerAdvance;
+        // Give the glyphs a little drawing room beyond their typographic advance;
+        // otherwise JUCE can clip the outer colon at small GUI scales.
+        constexpr float markerPadding = 2.0f;
+        const int markerLeft = juce::roundToInt(markerX - markerPadding);
+        const int markerWidth = juce::jmax(
+            1, juce::roundToInt(markerAdvance + markerPadding * 2.0f));
+        graphics.drawText("::", markerLeft, 0, markerWidth, getHeight(),
+                          getJustificationType(), false);
+        return;
+    }
+
     const auto parameterId = parameterIdProvider != nullptr
         ? parameterIdProvider() : juce::String();
     const bool draggable = vortex::sequencer::targetChoiceForParameter(
@@ -3111,6 +3130,88 @@ juce::Font VortexAudioProcessorEditor::LookAndFeel::getComboBoxFont(
     return font;
 }
 
+void VortexAudioProcessorEditor::LookAndFeel::drawComboBoxTextWhenNothingSelected(
+    juce::Graphics& g, juce::ComboBox& box, juce::Label& label)
+{
+    // JUCE paints the empty caption in ComboBox coordinates, whereas a
+    // selected value is painted at the child label's actual origin.
+    if (box.getName() == "User Sequence"
+        && static_cast<bool>(box.getProperties().getWithDefault("compactClosedCombo", false)))
+    {
+        const juce::Graphics::ScopedSaveState saved(g);
+        g.setOrigin(label.getX(), label.getY());
+        if (sequencerDimmed(box))
+        {
+            // Match the selected-value label's disabled ink and text bounds.
+            // JUCE's native placeholder uses a different shade, so bypass it
+            // only while this USER selector is visually dimmed.
+            g.setColour(sequencerDisabledText(label));
+            g.setFont(label.getFont());
+            g.drawFittedText(box.getTextWhenNothingSelected(),
+                             label.getBorderSize().subtractedFrom(label.getLocalBounds()),
+                             label.getJustificationType(), 1, label.getMinimumHorizontalScale());
+        }
+        else
+            juce::LookAndFeel_V4::drawComboBoxTextWhenNothingSelected(g, box, label);
+        return;
+    }
+    juce::LookAndFeel_V4::drawComboBoxTextWhenNothingSelected(g, box, label);
+}
+
+void VortexAudioProcessorEditor::LookAndFeel::drawLabel(juce::Graphics& g, juce::Label& label)
+{
+    if (! sequencerDimmed(label) || label.isBeingEdited())
+    {
+        juce::LookAndFeel_V4::drawLabel(g, label);
+        return;
+    }
+    g.fillAll(label.findColour(juce::Label::backgroundColourId));
+    g.setColour(sequencerDisabledText(label));
+    g.setFont(label.getFont());
+    g.drawFittedText(label.getText(), label.getBorderSize().subtractedFrom(label.getLocalBounds()),
+                     label.getJustificationType(), 1, label.getMinimumHorizontalScale());
+}
+
+// The compact controls need a much smaller right-hand arrow reservation
+// than the native 30 px. Use the same geometry for painting and text layout.
+namespace { constexpr int compactComboArrowSpace = 18; }
+void VortexAudioProcessorEditor::LookAndFeel::drawComboBox(
+    juce::Graphics& g, int width, int height, bool down, int bx, int by,
+    int bw, int bh, juce::ComboBox& box)
+{
+    const ScopedSequencerGraphicsDim dim(g, box);
+    if (!static_cast<bool>(box.getProperties().getWithDefault("compactClosedCombo", false)))
+    {
+        juce::LookAndFeel_V4::drawComboBox(g,width,height,down,bx,by,bw,bh,box);
+        return;
+    }
+    const juce::Rectangle<float> bounds(0.0f,0.0f,static_cast<float>(width),static_cast<float>(height));
+    const float radius = 3.0f;
+    g.setColour(box.findColour(juce::ComboBox::backgroundColourId));
+    g.fillRoundedRectangle(bounds,radius);
+    g.setColour(box.findColour(juce::ComboBox::outlineColourId));
+    g.drawRoundedRectangle(bounds.reduced(0.5f),radius,1.0f);
+    const float x = static_cast<float>(width) - 10.0f, y = static_cast<float>(height) * 0.5f;
+    juce::Path chevron;
+    chevron.startNewSubPath(x-5.5f,y-2.0f);
+    chevron.lineTo(x,y+3.0f);
+    chevron.lineTo(x+5.5f,y-2.0f);
+    g.setColour(box.findColour(juce::ComboBox::arrowColourId).withAlpha(box.isEnabled()?0.9f:0.2f));
+    g.strokePath(chevron,juce::PathStrokeType(2.0f));
+}
+
+void VortexAudioProcessorEditor::LookAndFeel::positionComboBoxText(juce::ComboBox& box, juce::Label& label)
+{
+    if (!static_cast<bool>(box.getProperties().getWithDefault("compactClosedCombo", false)))
+    {
+        juce::LookAndFeel_V4::positionComboBoxText(box,label);
+        return;
+    }
+    label.setBounds(2,1,juce::jmax(0,box.getWidth()-compactComboArrowSpace-2),juce::jmax(0,box.getHeight()-2));
+    label.setBorderSize(juce::BorderSize<int>(0,1,0,1));
+    label.setFont(getComboBoxFont(box));
+}
+
 juce::Label* VortexAudioProcessorEditor::LookAndFeel::createSliderTextBox(juce::Slider& slider)
 {
     auto* label = juce::LookAndFeel_V4::createSliderTextBox(slider);
@@ -3126,6 +3227,7 @@ void VortexAudioProcessorEditor::LookAndFeel::drawRotarySlider(
     juce::Graphics& g, int x, int y, int width, int height,
     float position, float startAngle, float endAngle, juce::Slider& slider)
 {
+    const ScopedSequencerGraphicsDim dim(g, slider);
     if (slider.getProperties().contains("animatedNormalised"))
         position = juce::jlimit(0.0f, 1.0f, static_cast<float>(
             slider.getProperties()["animatedNormalised"]));
@@ -3138,10 +3240,12 @@ void VortexAudioProcessorEditor::LookAndFeel::drawRotarySlider(
     const auto centre = juce::Point<float>(static_cast<float>(x + width) * 0.5f,
                                            static_cast<float>(y + height) * 0.5f);
     const auto angle = startAngle + position * (endAngle - startAngle);
-    const bool enabled = slider.isEnabled();
+    // Gate knobs remain editable in OFF but must use the same disabled
+    // palette as an inactive modulation sequencer, not dimmed active ink.
+    const bool enabled = slider.isEnabled() && ! sequencerDimmed(slider);
     const auto trackColour = enabled ? templateTheme::ink(*this, knobTrackColour) : templateTheme::ink(*this, juce::Colour(0xff25292e));
     const auto bodyColour = enabled ? templateTheme::ink(*this, knobBodyColour) : templateTheme::ink(*this, juce::Colour(0xff202328));
-    auto indicatorColour = enabled ? (static_cast<bool>(slider.getProperties().getWithDefault("themeLiteralIndicator", false))
+    auto indicatorColour = enabled ? ((static_cast<bool>(slider.getProperties().getWithDefault("themeHsl",false)) || static_cast<bool>(slider.getProperties().getWithDefault("themeLiteralIndicator",false)))
             ? slider.findColour(juce::Slider::rotarySliderFillColourId)
             : templateTheme::ink(*this, slider.findColour(juce::Slider::rotarySliderFillColourId)))
                                    : templateTheme::ink(*this, juce::Colour(0xff555b63));
@@ -3275,10 +3379,10 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
         button.getProperties().getWithDefault("statusLedOnly", false));
     const bool snowflakeIcon = static_cast<bool>(
         button.getProperties().getWithDefault("snowflakeIcon", false));
-    const bool themeGearIcon = static_cast<bool>(
-        button.getProperties().getWithDefault("themeGearIcon", false));
     const bool listIcon = static_cast<bool>(
         button.getProperties().getWithDefault("listIcon", false));
+    const bool themeGearIcon = static_cast<bool>(
+        button.getProperties().getWithDefault("themeGearIcon", false));
     const int presetArrowDirection = static_cast<int>(
         button.getProperties().getWithDefault("presetArrowDirection", 0));
     const bool saveIcon = static_cast<bool>(
@@ -3291,19 +3395,23 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
         button.getProperties().getWithDefault("rangeLinkIcon", false));
     const bool randomIcon = static_cast<bool>(
         button.getProperties().getWithDefault("randomIcon", false));
-    const bool midiIcon = static_cast<bool>(
-        button.getProperties().getWithDefault("midiLearnIcon", false));
-    // Match Transform's dark-gold active style for toolbar buttons.
-    const bool yellowActive = static_cast<bool>(
-        button.getProperties().getWithDefault("yellowActive", false));
     const bool mixLockIcon = static_cast<bool>(
         button.getProperties().getWithDefault("mixLockIcon", false));
     const bool sequencerLabelStyle = static_cast<bool>(
         button.getProperties().getWithDefault("sequencerLabelStyle", false));
     const bool standardTextButton = static_cast<bool>(
         button.getProperties().getWithDefault("standardTextButton", false));
+    const bool midiIcon = static_cast<bool>(button.getProperties().getWithDefault("midiLearnIcon", false));
+    const bool yellowActive = static_cast<bool>(button.getProperties().getWithDefault("yellowActive", false));
     const bool active = button.getToggleState();
-    const bool enabled = button.isEnabled();
+    // Use the visual state for icon colours without disabling Gate editing.
+    const bool dimmed = sequencerDimmed(button);
+    const bool enabled = button.isEnabled() && ! dimmed;
+    if (dimmed)
+    {
+        shouldDrawButtonAsHighlighted = false;
+        shouldDrawButtonAsDown = false;
+    }
     if (static_cast<bool>(button.getProperties().getWithDefault("compactRadioToggle", false)))
     {
         dca::compactRadio::draw(g, button, shouldDrawButtonAsHighlighted,
@@ -3325,22 +3433,18 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
 
     if (snowflakeIcon || listIcon || themeGearIcon || presetArrowDirection != 0
         || saveIcon || saveAsIcon || folderIcon || rangeLinkIcon
-        || randomIcon || midiIcon || mixLockIcon || standardTextButton)
+        || randomIcon || mixLockIcon || standardTextButton || midiIcon)
     {
         const auto buttonBounds = bounds.reduced(0.5f);
         if (! mixLockIcon)
         {
-            g.setColour(active && enabled
-                ? (yellowActive ? templateTheme::ink(*this, juce::Colour(0xff47432c))
-                                : activeColour.darker(0.32f))
-                : templateTheme::ink(*this, juce::Colour(0xff242a30)));
+            g.setColour(active && enabled ? (yellowActive ? templateTheme::ink(*this, juce::Colour(0xff47432c)) : activeColour.darker(0.32f))
+                                         : templateTheme::ink(*this, juce::Colour(0xff242a30)));
             g.fillRoundedRectangle(buttonBounds, 3.0f);
-            g.setColour(active && enabled
-                ? (yellowActive ? templateTheme::ink(*this, knobIndicatorColour)
-                                : activeColour.brighter(0.12f))
-                : (shouldDrawButtonAsHighlighted
-                        ? templateTheme::ink(*this, knobLabelColour)
-                        : templateTheme::ink(*this, juce::Colour(0xff59616a))));
+            g.setColour(active && enabled ? (yellowActive ? templateTheme::ink(*this, knobIndicatorColour) : activeColour.brighter(0.12f))
+                                         : (shouldDrawButtonAsHighlighted
+                                                ? templateTheme::ink(*this, knobLabelColour)
+                                                : templateTheme::ink(*this, juce::Colour(0xff59616a))));
             g.drawRoundedRectangle(buttonBounds, 3.0f, 1.0f);
         }
 
@@ -3350,12 +3454,9 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
             : presetArrowDirection != 0
             ? templateTheme::ink(*this, knobIndicatorColour).withAlpha(enabled ? 0.9f : 0.2f)
             : (enabled
-                   ? (active ? (yellowActive ? templateTheme::ink(*this, knobIndicatorColour).brighter(0.12f)
-                                             : juce::Colours::white)
-                             : templateTheme::ink(*this, knobValueColour))
+                   ? (active ? (yellowActive ? templateTheme::ink(*this, knobIndicatorColour).brighter(0.12f) : juce::Colours::white) : templateTheme::ink(*this, knobValueColour))
                    : templateTheme::ink(*this, knobLabelColour).darker(0.45f));
-        // Match Transform's toolbar off-state lettering and symbols.
-        g.setColour(! active && (randomIcon || midiIcon || standardTextButton)
+        g.setColour(! active && !dimmed && (randomIcon || midiIcon || standardTextButton)
                         ? templateTheme::ink(*this, knobLabelColour) : iconColour);
         if (mixLockIcon)
         {
@@ -3521,9 +3622,11 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
         button.getProperties().getWithDefault("ledDiameter", -1.0f));
     const float diameter = configuredLedDiameter > 0.0f
                          ? configuredLedDiameter
-                         : centredLed
-                           ? juce::jmin(bounds.getWidth(), bounds.getHeight()) - 6.0f
-                           : dca::compactRadio::labelLedDiameter(button);
+                         : statusLedOnly
+                           ? dca::compactRadio::smallSequencerDiameter
+                           : ledOnly
+                             ? juce::jmin(bounds.getWidth(), bounds.getHeight()) - 6.0f
+                             : dca::compactRadio::labelLedDiameter(button);
     const juce::Font toggleFont(sequencerLabelStyle
         ? juce::FontOptions(10.5f, juce::Font::bold)
         : juce::FontOptions(11.0f));
@@ -3540,6 +3643,9 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
                                  : contentX + diameter * 0.5f,
                              bounds.getCentreY());
     const auto ledBounds = juce::Rectangle<float>(diameter, diameter).withCentre(centre);
+    const bool dimLabelLed = ! centredLed && sequencerLabelStyle && sequencerDimmed(button);
+    if (dimLabelLed)
+        g.beginTransparencyLayer(sequencerDisabledOpacity);
     if (active && enabled)
     {
         g.setColour(activeColour.withAlpha(0.20f));
@@ -3597,9 +3703,11 @@ void VortexAudioProcessorEditor::LookAndFeel::drawToggleButton(
     g.setColour(active ? activeColour.brighter(0.30f) : templateTheme::ink(*this, juce::Colour(0xff596069)));
     g.drawEllipse(ledBounds, 1.0f);
 
-    g.setColour(button.isEnabled()
-        ? button.findColour(juce::ToggleButton::textColourId)
-        : templateTheme::ink(*this, knobLabelColour).darker(0.35f));
+    if (dimLabelLed)
+        g.endTransparencyLayer();
+    g.setColour(dimLabelLed ? sequencerDisabledText(button)
+        : (button.isEnabled() ? button.findColour(juce::ToggleButton::textColourId)
+                              : templateTheme::ink(*this, knobLabelColour).darker(0.35f)));
     g.setFont(toggleFont);
     const int textX = juce::roundToInt(fixedLedCentreX >= 0.0f
         ? centre.x + diameter * 0.5f + 5.0f
@@ -3704,7 +3812,7 @@ public:
             for (auto& t : next)
                 // A pinned LEVEL and its mixer counterpart are separate hit areas,
                 // even though they address exactly the same MIDI mapping.
-                if (t.id == id && id != "sequencerEnabled" && (! id.endsWith("Level") || t.bounds.intersects(bounds)))
+                if (t.id == id && (! id.endsWith("Level") || t.bounds.intersects(bounds)))
                 {
                     t.bounds = t.bounds.getUnion(bounds);
                     t.circle = false;
@@ -3752,7 +3860,7 @@ public:
         };
         scan(scan, editor.content);
         if (editor.sequencerOpen && editor.sequencerPanel != nullptr)
-            editor.sequencerPanel->visitMidiDepths(add);
+            editor.sequencerPanel->visitMidiTargetDials(add);
         if (next != targets)
         {
             targets = std::move(next);
@@ -4025,11 +4133,16 @@ private:
 VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     : AudioProcessorEditor(&p), processor(p)
 {
+    processor.serviceComponentTheme(true);
     const auto storedSettings = loadInterfaceSettings();
     defaultZoomPercent = storedSettings.scalePercent;
-    vortexBackdrop = juce::ImageFileFormat::loadFrom(
-        BinaryData::vortex_backdrop_png,
+#if defined(VORTEX_HAS_BACKGROUND_PNG)
+    vortexBackdrop = juce::ImageFileFormat::loadFrom(BinaryData::background_png,
+        static_cast<size_t>(BinaryData::background_pngSize));
+#elif defined(VORTEX_HAS_LEGACY_BACKGROUND)
+    vortexBackdrop = juce::ImageFileFormat::loadFrom(BinaryData::vortex_backdrop_png,
         static_cast<size_t>(BinaryData::vortex_backdrop_pngSize));
+#endif
     const auto presetsDirectory = VortexAudioProcessor::getPresetsDirectory();
     loadFavouritePresets();
     const auto storedPresetFile = processor.getCurrentPresetFile();
@@ -4319,27 +4432,42 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     }
     createLevelPins();
     themeDial = addDial("", "THEME",
-        "0%: vortex image; 50%: neutral surround; 100%: solid theme colour.", false);
+        "Fade between background artwork and the selected colour gradient.", false);
     themeDial->label.setJustificationType(juce::Justification::centred);
     themeDial->slider.setRange(0.0, 100.0, 0.1);
-    themeDial->slider.setValue(storedSettings.themePercent,
+    themeDial->slider.setValue(processor.componentPalette().themePercent.value_or(50.0),
                                juce::dontSendNotification);
-    themeDial->slider.setDoubleClickReturnValue(true, 100.0);
+    themeDial->slider.setDoubleClickReturnValue(true, 50.0);
+    themeDial->slider.onInitReset = [this] { themeDial->slider.setValue(50.0, juce::sendNotificationSync); };
     themeDial->slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     themeDial->slider.getProperties().set("afterglowTopBarKnob", true);
     themeDial->slider.onValueChange = [this]
     {
+        auto& theme = processor.componentPalette();
+        const bool pendingExternalRefresh = observedThemeRevision != processor.componentThemeRevision();
+        const auto value = themeDial->slider.getValue();
+        if (theme.themePercent != value)
+        {
+            theme.themePercent = value;
+            processor.componentThemeChanged();
+        }
+        if (pendingExternalRefresh)
+        {
+            refreshComponentTheme();
+            if (componentThemeEditor != nullptr) componentThemeEditor->refresh(true);
+        }
+        else
+            observedThemeRevision = processor.componentThemeRevision();
         information.setText(
-            "THEME | 0% vortex image; 50% neutral surround; 100% solid theme colour.",
+            "THEME | Fade from artwork to the selected theme gradient.",
             juce::dontSendNotification);
         repaint();
-        if (sequencerPanel != nullptr)
-            sequencerPanel->repaint();
+        if (sequencerPanel != nullptr) sequencerPanel->repaint();
     };
 
     componentThemeEditor = std::make_unique<templateTheme::ComponentThemeEditor>(*this,
         processor.componentPalette(), processor.componentThemeFile(), processor.componentThemeSettings(),
-        [this] { refreshComponentTheme(); },
+        [this] { processor.componentThemeChanged(); refreshComponentTheme(); },
         [this](const juce::String& message) { information.setText(message, juce::dontSendNotification); },
         [this](bool visible) { componentThemeButton.setToggleState(visible, juce::dontSendNotification); });
     componentThemeButton.setName("Theme Editor");
@@ -4593,24 +4721,41 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     information.setMinimumHorizontalScale(1.0f);
     content.addAndMakeVisible(information);
 
-    sequencerPanel = std::make_unique<SequencerPanel>(
-        processor, lookAndFeel,
-        [this] { return panelColour(1); },
-        [this] { return themeDial != nullptr
-            ? static_cast<float>(themeDial->slider.getValue()) : 100.0f; },
-        vortexBackdrop,
-        [this](const juce::String& helpText)
-        {
-            information.setText(helpText, juce::dontSendNotification);
-        }, [this] { return colourBarColour(); });
-    sequencerPanel->onExternalDialogChanged = [this] { updateThemeDialogStacking(); };
-    content.addAndMakeVisible(*sequencerPanel);
-    sequencerPanel->setAnimate(storedSettings.sequencerAnimate);
-    sequencerPanel->onAnimateChanged = [this]
+    for (int bank = 0; bank < vortex::sequencer::bankCount; ++bank)
     {
-        updateAnimatedParameterDisplays();
-        saveInterfaceSettings();
-    };
+        auto& panel = sequencerPanels[static_cast<size_t>(bank)];
+        panel = std::make_unique<SequencerPanel>(
+            processor, lookAndFeel,
+            [this](juce::Graphics& g, juce::Rectangle<float> area)
+            {
+                paintPanelSurround(g, area, static_cast<float>(collapsedDesignHeight));
+            },
+            [this](const juce::String& helpText)
+            {
+                information.setText(helpText, juce::dontSendNotification);
+            },
+            [this] { return colourBarColour(); }, bank);
+        content.addChildComponent(*panel);
+        panel->setAnimate(storedSettings.sequencerAnimate);
+        panel->onBankSelected = [this](int choice)
+        {
+            if (sequencerPanel == sequencerPanels[static_cast<size_t>(choice)].get()) return;
+            if (sequencerPanel != nullptr) sequencerPanel->setVisible(false);
+            sequencerPanel = sequencerPanels[static_cast<size_t>(choice)].get();
+            sequencerPanel->setVisible(sequencerOpen);
+            sequencerPanel->timerTick();
+            updateSequencerTargetHighlights();
+            updateAnimatedParameterDisplays();
+        };
+        panel->onAnimateChanged = [this]
+        {
+            if (sequencerPanel == nullptr) return;
+            for (auto& other : sequencerPanels) if (other != nullptr) other->setAnimate(sequencerPanel->getAnimate());
+            updateAnimatedParameterDisplays();
+            saveInterfaceSettings();
+        };
+    }
+    sequencerPanel = sequencerPanels[0].get();
     sequencerOpen = storedSettings.sequencerOpen;
     sequencerPanel->setVisible(sequencerOpen);
 
@@ -4629,15 +4774,15 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     };
     content.addAndMakeVisible(sequencerButton);
     sequencerButton.getProperties().set("hasSequencerPower", true);
-    sequencerPowerButton.setName("Sequencer On");
-    sequencerPowerButton.setTooltip("Enable or disable sequencer modulation");
+    sequencerPowerButton.setName("Sequencer Master On");
+    sequencerPowerButton.setTooltip("Enable or disable all three modulation sequencers");
     sequencerPowerButton.setClickingTogglesState(true);
-    sequencerPowerButton.getProperties().set("midiLearnId", "sequencerEnabled");
+    sequencerPowerButton.getProperties().set("midiLearnId", "sequencerMasterEnabled");
     sequencerPowerButton.getProperties().set("statusLedOnly", true);
     sequencerPowerButton.getProperties().set("activeColour", powerLedColour.toString());
     sequencerButton.addAndMakeVisible(sequencerPowerButton);
     sequencerPowerAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "sequencerEnabled", sequencerPowerButton);
+        processor.parameters, "sequencerMasterEnabled", sequencerPowerButton);
     sequencerPowerButton.getProperties().set("ledDiameter", 8.0f);
 
     midiLearnOverlay = std::make_unique<MidiLearnOverlay>(*this);
@@ -4664,7 +4809,6 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     processor.setInstanceZoom(loadedZoom);
     lastInstanceZoomSeen = loadedZoom;
     observedEditorWidth = getWidth();
-    observedThemeValue = themeDial->slider.getValue();
     saveInterfaceSettings();
     // Use vblank updates instead of JUCE's global TimerThread.
     guiVBlank = std::make_unique<juce::VBlankAttachment>(
@@ -4683,6 +4827,7 @@ VortexAudioProcessorEditor::~VortexAudioProcessorEditor()
 {
     closingEditor = true;
     guiVBlank.reset();
+    processor.flushComponentTheme();
     componentThemeEditor.reset();
     juce::PopupMenu::dismissAllActiveMenus();
     presetFileChooser.reset();
@@ -4710,6 +4855,8 @@ VortexAudioProcessorEditor::~VortexAudioProcessorEditor()
     content.removeMouseListener(this);
     presetFolderTree.setRootItem(nullptr);
     presetFolderRoot.reset();
+    sequencerPanel = nullptr;
+    for (auto& panel : sequencerPanels) panel.reset();
     setLookAndFeel(nullptr);
 }
 
@@ -4866,9 +5013,11 @@ bool VortexAudioProcessorEditor::restoreDialFromSavedState(Dial& dial)
 void VortexAudioProcessorEditor::refreshComponentTheme()
 {
     const auto& palette = processor.componentPalette();
+    observedThemeRevision = processor.componentThemeRevision();
+    if (themeDial != nullptr) themeDial->slider.setValue(palette.themePercent.value_or(50.0), juce::dontSendNotification);
     lookAndFeel.setThemePalette(palette);
     zoomMenuLookAndFeel.setThemePalette(palette);
-    if (sequencerPanel != nullptr) sequencerPanel->refreshComponentTheme(palette);
+    for (auto& panel : sequencerPanels) if (panel != nullptr) panel->refreshComponentTheme(palette);
     const auto apply = [&](const auto& self, juce::Component& component) -> void
     {
         const auto update = [&](int id)
@@ -4929,12 +5078,12 @@ juce::Colour VortexAudioProcessorEditor::panelAccent(int filterIndex) const
         ? templateTheme::phaserHeader : templateTheme::effectAccent);
 }
 
-juce::Colour VortexAudioProcessorEditor::panelColour(int filterIndex) const
+void VortexAudioProcessorEditor::paintPanelSurround(
+    juce::Graphics& g, juce::Rectangle<float> area, float globalY) const
 {
-    const float themePercentValue = themeDial != nullptr
-        ? static_cast<float>(themeDial->slider.getValue()) : 100.0f;
-    return templateTheme::colour(processor.componentPalette(), templateTheme::surroundTop).interpolatedWith(
-        panelAccent(filterIndex), vortexSolidColourBlend(themePercentValue));
+    const float theme = static_cast<float>(processor.componentPalette().themePercent.value_or(50.0));
+    templateTheme::paintSurround(g,area,globalY,designWidth,expandedDesignHeight,
+                                  vortexBackdrop,theme,processor.componentPalette());
 }
 
 void VortexAudioProcessorEditor::updateContextSensitiveHelp()
@@ -5239,13 +5388,12 @@ void VortexAudioProcessorEditor::updateSequencerTargetHighlights()
     if (sequencerPanel == nullptr)
         return;
 
-    const auto accent = sequencerPanel->getAccent();
     for (const auto& dial : dials)
     {
         const auto parameterId = dial->label.parameterIdProvider != nullptr
             ? dial->label.parameterIdProvider() : juce::String();
-        dial->label.setTargetAppearance(
-            sequencerPanel->isTargetAssigned(parameterId), accent);
+        const int bank = processor.assignedSequencerBank(vortex::sequencer::targetChoiceForParameter(parameterId));
+        dial->label.setTargetAppearance(bank >= 0, processor.sequencerColour(bank >= 0 ? bank : 0));
     }
     sequencerPanel->updateTargetHighlights();
 }
@@ -6397,21 +6545,7 @@ void VortexAudioProcessorEditor::paint(juce::Graphics& g)
     g.addTransform(
         juce::AffineTransform::scale(scale).translated(offsetX, offsetY));
 
-    const auto typeColour = panelAccent(1);
-    const float themePercentValue = themeDial != nullptr
-        ? static_cast<float>(themeDial->slider.getValue()) : 100.0f;
-    const auto surroundColour = templateTheme::colour(processor.componentPalette(), templateTheme::surroundTop).interpolatedWith(
-        typeColour, vortexSolidColourBlend(themePercentValue));
-    g.setColour(surroundColour);
-    g.fillRoundedRectangle(8.0f, 52.0f,
-                           static_cast<float>(designWidth - 16), 216.0f,
-                           12.0f);
-    drawAquaVortexTexture(g, vortexBackdrop,
-                          { 8.0f, 52.0f,
-                            static_cast<float>(designWidth - 16), 216.0f },
-                          { 8.0f, 52.0f,
-                            static_cast<float>(designWidth - 16), 470.0f },
-                          12.0f, vortexImageBlend(themePercentValue));
+    paintPanelSurround(g, { 8.0f, 52.0f, static_cast<float>(designWidth - 16), 216.0f }, 0.0f);
 
     const auto drawControlPanel = [this, &g](float x, float y,
                                        float width, float height)
@@ -6566,14 +6700,7 @@ void VortexAudioProcessorEditor::paint(juce::Graphics& g)
 
     const juce::Rectangle<float> typeStrip(
         18.0f, 53.0f, static_cast<float>(designWidth - 36), 7.0f);
-    // The strip uses a uniform colour, fully opaque at THEME's midpoint.
-    const float themeOpacity = juce::jlimit(0.0f, 1.0f,
-        1.0f - std::abs(themePercentValue - 50.0f) / 50.0f);
-    if (themeOpacity > 0.001f)
-    {
-        g.setColour(colourBarColour().withAlpha(themeOpacity));
-        g.fillRoundedRectangle(typeStrip, 3.5f);
-    }
+    templateTheme::paintColourBar(g, typeStrip, processor.componentPalette());
 
     if (logoDrawable != nullptr)
         logoDrawable->drawWithin(
@@ -6740,8 +6867,8 @@ void VortexAudioProcessorEditor::resized()
                               presetBrowserOpen ? 220 : 236,
                               46, 26);
     sequencerPowerButton.setBounds(2, 3, 16, 20);
-    if (sequencerPanel != nullptr)
-        sequencerPanel->setBounds(
+    for (auto& panel : sequencerPanels)
+        if (panel != nullptr) panel->setBounds(
             8, collapsedDesignHeight, designWidth - 16,
             expandedDesignHeight - collapsedDesignHeight - 8);
 
@@ -6769,6 +6896,13 @@ void VortexAudioProcessorEditor::resized()
 
 void VortexAudioProcessorEditor::updateGuiTick()
 {
+    processor.serviceComponentTheme();
+    if (observedThemeRevision != processor.componentThemeRevision())
+    {
+        refreshComponentTheme();
+        if (componentThemeEditor != nullptr) componentThemeEditor->refresh(true);
+    }
+
     updateThemeDialogStacking();
     if (displayedLevelPins != processor.getLevelPins()) refreshLevelPins();
     if (midiLearnOverlay != nullptr && midiLearnOverlay->isVisible())
@@ -6832,16 +6966,12 @@ void VortexAudioProcessorEditor::updateGuiTick()
         observedEditorWidth = getWidth();
     }
     const int currentWidth = getWidth();
-    const double currentTheme = themeDial != nullptr
-        ? themeDial->slider.getValue() : 100.0;
-    if (currentWidth != observedEditorWidth
-        || std::abs(currentTheme - observedThemeValue) > 0.0001)
+    if (currentWidth != observedEditorWidth)
     {
         observedEditorWidth = currentWidth;
         processor.setInstanceZoom(juce::jlimit(75, 300, juce::roundToInt(
             100.0f * static_cast<float>(currentWidth) / designWidth)));
         lastInstanceZoomSeen = processor.getInstanceZoom();
-        observedThemeValue = currentTheme;
         stableSettingsTicks = 0;
         settingsDirty = true;
     }
@@ -6862,13 +6992,10 @@ void VortexAudioProcessorEditor::saveInterfaceSettings(bool setGlobalZoom) const
     // theme edits and shutdown. Only the explicit popup action can change it.
     const int scalePercent = setGlobalZoom ? defaultZoomPercent
                                            : loadInterfaceSettings().scalePercent;
-    const double themePercent = themeDial != nullptr
-        ? juce::jlimit(0.0, 100.0, themeDial->slider.getValue()) : 100.0;
     juce::String text;
     text << "; Vortex interface settings\r\n"
          << "[GUI]\r\n"
          << "ScalePercent=" << scalePercent << "\r\n"
-         << "ThemePercent=" << juce::String(themePercent, 1) << "\r\n"
          << "SequencerOpen=" << (sequencerOpen ? 1 : 0) << "\r\n"
          << "SequencerAnimate="
          << (sequencerPanel != nullptr && sequencerPanel->getAnimate()
