@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 #include "VortexRhythm.h"
 
@@ -120,7 +121,9 @@ inline float advanceModulationWave(float previous, float target, float shape,
     if(shape<0.0001f && std::abs(delta)<=sineStep) return target;
     float change=alpha*delta;
     if(delayScale>0.0f) {
-        const float limit=.45f/delayScale;
+        // Keep the divisor nonzero even when MSVC specialises this helper
+        // for the Phaser call (which intentionally passes a zero delay scale).
+        const float limit=.45f/std::max(delayScale,std::numeric_limits<float>::min());
         change=std::clamp(change,-limit,limit);
     }
     return previous+change;

@@ -1,5 +1,10 @@
 # Vortex — Changelog
 
+## v1.32.2 — Build warning fix (2026-12-21)
+
+- Address MSVC C4723 (potential divide by zero) in the modulation-wave smoothing helper with an explicitly nonzero denominator. Preserve the zero-delay Phaser path and existing delay slew limiting.
+- Standalone optimized C++17 and UBSan tests passed 1,700,000 exact output comparisons and 100,000 zero-scale Phaser comparisons. Windows warning-free rebuild remains to be confirmed. No GUI, parameter, routing or preset changes.
+
 ## v1.32.1 — GUI version fix (2026-12-21)
 
 - Display the build version automatically in the GUI using the exact Template version-label implementation, replacing the outdated hardcoded version.
