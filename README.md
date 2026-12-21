@@ -348,7 +348,7 @@ The build script does **not** install the plug-in automatically. The README scre
 
 | Item | Value |
 |---|---|
-| Current version | **v1.32.0** |
+| Current version | **v1.32.1** |
 | Plug-in format | Windows x64 VST3 audio effect |
 | Company | Dead Channel Audio |
 | Manufacturer / plug-in codes | `sl23` / `vtx1` |
@@ -361,7 +361,7 @@ The build script does **not** install the plug-in automatically. The README scre
 
 ## Testing
 
-Standalone C++17/UBSan checks using stand-in JUCE interfaces passed 1,728,000 routed Gate frame comparisons against Template, phase/ownership tests, compatible-state checks, theme persistence and backdrop rendering logic. Actual JUCE UI and audio rendering were not tested. The source has undergone static consistency checks, but the **v1.32.0 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
+Standalone C++17/UBSan checks using stand-in JUCE interfaces passed 1,728,000 routed Gate frame comparisons against Template, phase/ownership tests, compatible-state checks, theme persistence and backdrop rendering logic. Actual JUCE UI and audio rendering were not tested. The source has undergone static consistency checks, but the **v1.32.1 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
 
 The current thirteen-engine parameter layout uses state schema 10. Compatible schemas 5, 7, 8 and 9 load by stable IDs, with missing keys filled from factory defaults; current saves write complete schema 10. Schema 6 is rejected because its continuous Shape values are incompatible with the later discrete Wave choices. The original 118 target indices are unchanged; bank-control and Gate envelope targets are appended. Legacy duplicate targets retain their first owner; duplicate current-schema assignments are rejected.
 

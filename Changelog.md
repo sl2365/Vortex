@@ -1,5 +1,10 @@
 # Vortex — Changelog
 
+## v1.32.1 — GUI version fix (2026-12-21)
+
+- Display the build version automatically in the GUI using the exact Template version-label implementation, replacing the outdated hardcoded version.
+- Keep GUI, CMake, build banner and README version in sync. No DSP, parameter, layout or state changes. Source consistency and ZIP integrity verified; Windows build not tested.
+
 ## v1.32.0 — Three sequencers, independent Gate and global themes (2026-12-17)
 
 - Port Template v0.1.80's three independent 32-step sequencers, per-target Depth/Phase, bank controls, final Gate envelope, shared clock and final-sample markers; preserve Vortex's 13 effects, movement guides, FX mixer and pinned LEVEL controls.
