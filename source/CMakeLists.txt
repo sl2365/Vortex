@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Vortex VERSION 1.32.2 LANGUAGES C CXX)
+project(Vortex VERSION 1.33.4 LANGUAGES C CXX)
 
 set(JUCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../_Tools/JUCE/_9.0.4")
 if(NOT EXISTS "${JUCE_DIR}/CMakeLists.txt")
@@ -8,7 +8,7 @@ endif()
 add_subdirectory("${JUCE_DIR}" "${CMAKE_BINARY_DIR}/JUCE")
 
 juce_add_plugin(Vortex
-    VERSION 1.32.2
+    VERSION 1.33.4
     COMPANY_NAME "Dead Channel Audio"
     BUNDLE_ID "com.sl23.vortex"
     IS_SYNTH FALSE
@@ -46,10 +46,10 @@ juce_add_binary_data(VortexResources SOURCES ${VORTEX_ARTWORK})
 juce_generate_juce_header(Vortex)
 target_sources(Vortex PRIVATE
     PluginProcessor.cpp PluginProcessor.h
-    PluginEditor.cpp PluginEditor.h MidiLearnIcon.h
+    PluginEditor.cpp PluginEditor.h MidiLearnIcon.h CentreDetent.h CentreDetentedSlider.h
     CompactRadioStyle.h InterfaceStateLogic.h SharedHeaderLayout.h SortedChoiceAttachment.h
     ThemePalette.h ThemeBackdrop.h SharedThemeStore.h ComponentThemeEditor.h PresetStateCompatibility.h SequencerTargetOwnership.h
-    VortexSequencer.h VortexExpansion.h VortexRhythm.h FxLevelPins.h)
+    VortexSequencer.h VortexExpansion.h VortexRhythm.h VortexChorus2.h FxLevelPins.h)
 target_compile_features(Vortex PRIVATE cxx_std_17)
 if(MSVC)
     target_compile_options(Vortex PRIVATE /utf-8)

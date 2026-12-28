@@ -2070,8 +2070,8 @@ public:
         configureKnob(rateSlider, 0.0, 13.0, 1.0);
         configureKnob(startSlider, 1.0, 31.0, 1.0);
         configureKnob(endSlider, 2.0, 32.0, 1.0);
-        configureKnob(attackSlider, 0.0, 1.0, 0.001);
-        configureKnob(releaseSlider, 0.0, 1.0, 0.001);
+        configureKnob(attackSlider, 0.0, 1.0, 0.0);
+        configureKnob(releaseSlider, 0.0, 1.0, 0.0);
         attackSlider.textFromValueFunction
             = releaseSlider.textFromValueFunction
             = [](double value)
@@ -2091,13 +2091,13 @@ public:
             juce::Slider::TextBoxBelow, false, 52, 14);
         releaseSlider.setTextBoxStyle(
             juce::Slider::TextBoxBelow, false, 52, 14);
-        configureKnob(shortGateSlider, 0.10, 0.60, 0.01);
-        configureKnob(longGateSlider, 0.65, 0.95, 0.01);
+        configureKnob(shortGateSlider, 0.10, 0.60, 0.0);
+        configureKnob(longGateSlider, 0.65, 0.95, 0.0);
         shortGateSlider.setDoubleClickReturnValue(true, 0.50);
         longGateSlider.setDoubleClickReturnValue(true, 0.90);
         for (auto* slider : { &gateAttackSlider, &gateReleaseSlider })
         {
-            configureKnob(*slider, 1.0, 100.0, 0.1);
+            configureKnob(*slider, 1.0, 100.0, 0.0);
             slider->setDoubleClickReturnValue(true, 2.0);
             slider->textFromValueFunction = [](double value)
             {
@@ -2105,15 +2105,13 @@ public:
             };
             slider->valueFromTextFunction = [](const juce::String& text) { return text.getDoubleValue(); };
         }
-        configureKnob(peakSlider, -1.0, 1.0, 0.001);
-        configureKnob(moveSlider, -1.0, 1.0, 0.001);
+        configureKnob(peakSlider, -1.0, 1.0, 0.0);
+        configureKnob(moveSlider, -1.0, 1.0, 0.0);
         peakSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 56, 14);
         moveSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 56, 14);
         peakSlider.setScrollWheelEnabled(true);
         moveSlider.setScrollWheelEnabled(true);
-        peakSlider.setCentreDetent(0.0, 0.03);
         peakSlider.setDoubleClickReturnValue(true, 0.0);
-        moveSlider.setCentreDetent(0.0, 0.03);
         rateAttachment = makeSliderAttachment(vortex::sequencer::bankId("sequencerRate", bankIndex), rateSlider);
         startAttachment = makeSliderAttachment(vortex::sequencer::bankId("sequencerStart", bankIndex), startSlider);
         endAttachment = makeSliderAttachment(vortex::sequencer::bankId("sequencerEnd", bankIndex), endSlider);
@@ -2595,12 +2593,14 @@ private:
     }
 
     std::unique_ptr<SliderAttachment> makeSliderAttachment(
-        const juce::String& id, juce::Slider& slider)
+        const juce::String& id, DetentedSlider& slider)
     {
         if (processor.isMidiLearnTarget(id))
             slider.getProperties().set("midiLearnId", id);
-        return std::make_unique<SliderAttachment>(processor.parameters,
-                                                   id, slider);
+        auto attachment = std::make_unique<SliderAttachment>(processor.parameters,
+                                                              id, slider);
+        slider.configureBipolarDetent();
+        return attachment;
     }
 
     void configureSavedReset(DetentedSlider& slider, juce::String id)
@@ -4200,9 +4200,9 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
       "VOICES", "FREQ", "PHASE", "OFFSET", "WAVE", "TONE",
       "WAVE", "WAVE" };
     static constexpr std::array<const char*, 26> effectHelp
-    { "Chorus modulation rate, 0.01 to 10 Hz.",
-      "Chorus delay-time sweep depth, 0 to 24 ms.",
-      "Chorus pre-delay: minimum base delay before the sweep, 0 to 50 ms.",
+    { "Chorus modulation rate, 0.01 to 10 Hz. Mode 2 scales speed with Depth; 0.65 produces 5 Hz at 15.34 ms Depth.",
+      "Chorus modulation depth, 0 to 24 ms. Mode 2 has an earlier response and increases delayed signal, centre delay, sweep (up to +/-3.75 ms) and speed.",
+      "Chorus pre-delay, 0 to 50 ms. Mode 1 sets the minimum delay; Mode 2 scales the centre delay.",
       "Number of independent chorus voices, 1 to 8.",
       "Chorus feedback, 0-100%. Adds stronger, bounded regeneration.",
       "Stereo width of chorus wet signal, 0 to 200%.",
@@ -4281,10 +4281,44 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
         effectEnabledAttachments[i] = std::make_unique<ButtonAttachment>(
             processor.parameters, enableIds[i], button);
     }
+    // Two numbered LEDs use Afterglow's Multi-Tap rendering. A single
+    // choice parameter owns the pair, so there is always exactly one selection.
+    for (size_t mode = 0; mode < chorusModeButtons.size(); ++mode)
+    {
+        auto& button = chorusModeButtons[mode];
+        const auto number = juce::String(static_cast<int>(mode) + 1);
+        button.setButtonText(number);
+        button.getProperties().set("statusLedOnly", true);
+        button.getProperties().set("ledDiameter", 12.0f);
+        button.getProperties().set("activeColour", controlAccentColour.toString());
+        button.getProperties().set("midiLearnId", "chorusMode");
+        button.setClickingTogglesState(false);
+        button.setName("Chorus " + number);
+        button.setTooltip(mode == 0 ? "Chorus 1 | Original multi-voice chorus."
+                                    : "Chorus 2 | Reference-matched short-delay stereo chorus. Depth sets effect strength, sweep and speed.");
+        content.addAndMakeVisible(button);
+        button.onClick = [this, mode]
+        {
+            if (chorusModeAttachment != nullptr)
+                chorusModeAttachment->setValueAsCompleteGesture(static_cast<float>(mode));
+        };
+    }
+    if (auto* parameter = processor.parameters.getParameter("chorusMode"))
+    {
+        chorusModeAttachment = std::make_unique<juce::ParameterAttachment>(
+            *parameter, [this](float value)
+            {
+                const int mode = juce::jlimit(0, 1, juce::roundToInt(value));
+                for (size_t i = 0; i < chorusModeButtons.size(); ++i)
+                    chorusModeButtons[i].setToggleState(static_cast<int>(i) == mode,
+                                                        juce::dontSendNotification);
+            });
+        chorusModeAttachment->sendInitialUpdate();
+    }
     static constexpr std::array<const char*, 4> guideNames {
         "Chorus Guide", "Phaser Guide", "Doubler Guide", "Flanger Guide" };
     static constexpr std::array<const char*, 4> guideHelp {
-        "Grey: 0-115 ms; red: sweep span; one dot per active Chorus voice (L/R average).",
+        "Grey: 0-115 ms; red: actual delay sweep span, not intensity; one dot per active Chorus voice (L/R average). Mode 2 uses a shorter sweep.",
         "Grey: 25-12000 Hz (log); red: frequency span; dots: current L/R sweeps.",
         "Grey: 0-1350 ms (log); red: delay span; dots: current outermost voices.",
         "Grey: 0-18 ms; red: delay span; dots: current left/right taps." };
@@ -4397,7 +4431,7 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     }
     mixDial = addDial("mix", "MIX",
         "Blend the dry sound with the enabled effects in parallel.");
-    mixDial->slider.setCentreDetent(50.0, 2.0);
+    mixDial->slider.setCentreDetent(50.0);
     mixDial->slider.setDoubleClickReturnValue(true, 50.0);
     mixDial->slider.textFromValueFunction = [](double value)
     {
@@ -4409,7 +4443,6 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     mixDial->slider.updateText();
     outputDial = addDial("output", "OUT",
         "Adjust final output level. 0 dB has a centre detent.");
-    outputDial->slider.setCentreDetent(0.0, 0.6);
     outputDial->slider.setDoubleClickReturnValue(true, 0.0);
     // Central mixer reuses the existing level parameters and attachments.
     static constexpr std::array<const char*, 4> levelIds {
@@ -4435,7 +4468,7 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     themeDial = addDial("", "THEME",
         "Fade between background artwork and the selected colour gradient.", false);
     themeDial->label.setJustificationType(juce::Justification::centred);
-    themeDial->slider.setRange(0.0, 100.0, 0.1);
+    themeDial->slider.setRange(0.0, 100.0, 0.0);
     themeDial->slider.setValue(processor.componentPalette().themePercent.value_or(50.0),
                                juce::dontSendNotification);
     themeDial->slider.setDoubleClickReturnValue(true, 50.0);
@@ -4503,7 +4536,7 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     browserMixDial->slider.setTextBoxStyle(
         juce::Slider::NoTextBox, false, 0, 0);
     browserMixDial->slider.getProperties().set("afterglowTopBarKnob", true);
-    browserMixDial->slider.setCentreDetent(50.0, 2.0);
+    browserMixDial->slider.setCentreDetent(50.0);
     browserMixDial->slider.setDoubleClickReturnValue(true, 50.0);
     browserMixDial->slider.textFromValueFunction = [](double value)
     {
@@ -4971,6 +5004,7 @@ VortexAudioProcessorEditor::Dial* VortexAudioProcessorEditor::addDial(
         dial->slider.getProperties().set("midiLearnId", juce::String(id));
         dial->attachment = std::make_unique<SliderAttachment>(
             processor.parameters, id, dial->slider);
+        dial->slider.configureBipolarDetent();
         if (auto* parameter = processor.parameters.getParameter(id))
             dial->slider.onInitReset = [parameter]
             {
@@ -5239,6 +5273,7 @@ void VortexAudioProcessorEditor::updatePresetBrowserVisibility()
     for (auto* dial : effectDials) { dial->slider.setVisible(original); dial->label.setVisible(original); }
     for (auto* dial : phaserDetailDials) { dial->slider.setVisible(original); dial->label.setVisible(original); }
     for (auto& button : effectEnabledButtons) button.setVisible(original);
+    for (auto& button : chorusModeButtons) button.setVisible(original);
     for (auto& guide : sweepGuideHotspots) guide.setVisible(original);
     for (size_t e=0; e<expansionDials.size(); ++e)
     {
@@ -6574,7 +6609,7 @@ void VortexAudioProcessorEditor::paint(juce::Graphics& g)
         drawControlPanel(842.0f, 62.0f, 66.0f, 170.0f);
         g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
         g.setColour(templateTheme::ink(*this, effectHeaderColours[0]));
-        g.drawText("CHORUS", 49, 63, 98, 13, juce::Justification::centredLeft);
+        g.drawText("CHORUS", 49, 63, 47, 13, juce::Justification::centredLeft);
         g.setColour(templateTheme::ink(*this, effectHeaderColours[1]));
         g.drawText("PHASER", 462, 63, 92, 13, juce::Justification::centredLeft);
         g.setColour(templateTheme::ink(*this, effectHeaderColours[2]));
@@ -6797,6 +6832,8 @@ void VortexAudioProcessorEditor::resized()
         placeEffectDial(doublerDials[i], 47 + 58 * static_cast<int>(i), 168);
     // Match the LED inset to the panel borders: 3 px from top and left.
     effectEnabledButtons[0].setBounds(21, 65, 17, 17);
+    chorusModeButtons[0].setBounds(98, 61, 18, 18);
+    chorusModeButtons[1].setBounds(118, 61, 18, 18);
     effectEnabledButtons[1].setBounds(432, 65, 17, 17);
     effectEnabledButtons[2].setBounds(432, 151, 17, 17);
     effectEnabledButtons[3].setBounds(21, 151, 17, 17);

@@ -603,14 +603,31 @@ juce::Result VortexAudioProcessor::completeCompatibleState(juce::ValueTree& stat
 {
     using namespace vortex::sequencer;
     const auto pins = state.getProperty("fxLevelPins", 0);
+    // Schema 6 used continuous 0–100 Shape rather than today's discrete
+    // Wave choices. Restore every other stable ID without guessing a mapping.
+    double schema = 0.0;
+    const bool hasSchema = dca::presetState::number(state.getProperty("schemaVersion"), schema);
+    if (!hasSchema || schema < 5.0 || schema == 6.0)
+        for (int i = 0; i < state.getNumChildren(); ++i)
+        {
+            auto field = state.getChild(i);
+            const auto id = field.getProperty("id").toString();
+            if (id == "trmShape" || id == "panShape" || id == "vibShape" || id == "rngShape")
+            {
+                double value = 0.0;
+                const bool legacyContinuous = dca::presetState::number(field.getProperty("value"), value)
+                    && (value < 0.0 || value > 7.0 || std::floor(value) != value);
+                if (schema == 6.0 || legacyContinuous)
+                    field.removeProperty("value", nullptr);
+            }
+        }
     const auto result = dca::presetState::complete(state, factoryParameterState, parameters,
         stateSchemaVersion, bankCount, targetSlotCount, static_cast<int>(Waveform::sine),
         [](int schema)
         {
-            if (schema == stateSchemaVersion) return static_cast<int>(targets.size());
+            if (schema == stateSchemaVersion || schema == 10) return static_cast<int>(targets.size());
             if (schema == 5) return 46;
-            // Schema 6 used a continuous 0–100 Shape rather than the discrete Wave choices.
-            if (schema == 7 || schema == 8) return 102;
+            if (schema == 6 || schema == 7 || schema == 8) return 102;
             if (schema == 9) return 118;
             return -1;
         },
@@ -700,8 +717,23 @@ VortexAudioProcessor::createParameterLayout()
     using API = juce::AudioParameterInt;
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> layout;
 
-    const auto percentageAttributes = juce::AudioParameterFloatAttributes()
-        .withLabel("%");
+    // Rotary float parameters are continuous. Keep their former readout
+    // precision independent of the normalisable range interval, so skewed
+    // knobs no longer have a large angular gap before the first increment.
+    // Actual choices, counts, and sequence step data keep their legal steps.
+    const auto numericAttributes = [](const juce::String& label, int decimals)
+    {
+        return juce::AudioParameterFloatAttributes().withLabel(label)
+            .withStringFromValueFunction([decimals](float value, int)
+            {
+                return juce::String(value, decimals);
+            })
+            .withValueFromStringFunction([](const juce::String& text)
+            {
+                return text.getFloatValue();
+            });
+    };
+    const auto percentageAttributes = numericAttributes("%", 1);
     const auto targetDepthAttributes = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction([](float value, int)
         {
@@ -732,20 +764,20 @@ VortexAudioProcessor::createParameterLayout()
         {
             return text.getFloatValue() * 0.01f;
         });
-    auto outputRange = juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f);
+    auto outputRange = juce::NormalisableRange<float>(-24.0f, 12.0f, 0.0f);
     outputRange.setSkewForCentre(0.0f);
 
     // Four independently enabled engines share a normalised parallel wet bus.
-    const auto rateRange = juce::NormalisableRange<float>(0.05f, 8.0f, 0.01f, 0.4f);
-    const auto percentRange = juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f);
+    const auto rateRange = juce::NormalisableRange<float>(0.05f, 8.0f, 0.0f, 0.4f);
+    const auto percentRange = juce::NormalisableRange<float>(0.0f, 100.0f, 0.0f);
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::chorusRate, 1), "Chorus Rate",
-        juce::NormalisableRange<float>(0.01f, 10.0f, 0.01f, 0.35f),
-        0.65f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
+        juce::NormalisableRange<float>(0.01f, 10.0f, 0.0f, 0.35f),
+        0.65f, numericAttributes("Hz", 2)));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::chorusDepth, 1), "Chorus Depth",
-        juce::NormalisableRange<float>(0.0f, 24.0f, 0.01f), 8.0f,
-        juce::AudioParameterFloatAttributes().withLabel("ms")));
+        juce::NormalisableRange<float>(0.0f, 24.0f, 0.0f), 8.0f,
+        numericAttributes("ms", 2)));
     layout.push_back(std::make_unique<API>(
         juce::ParameterID(ParameterIds::chorusVoices, 1), "Chorus Voices", 1, 8, 4));
     layout.push_back(std::make_unique<APC>(
@@ -758,7 +790,7 @@ VortexAudioProcessor::createParameterLayout()
                             "Exp", "Inv Exp", "Random", "Rnd Sq" }, 0));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::phaserRate, 1), "Phaser Rate",
-        rateRange, 0.45f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
+        rateRange, 0.45f, numericAttributes("Hz", 2)));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::phaserDepth, 1), "Phaser Depth",
         percentRange, 65.0f, percentageAttributes));
@@ -767,13 +799,13 @@ VortexAudioProcessor::createParameterLayout()
         juce::StringArray { "2", "4", "6", "8", "10", "12" }, 2));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::flangerRate, 1), "Flanger Rate",
-        rateRange, 0.28f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
+        rateRange, 0.28f, numericAttributes("Hz", 2)));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::flangerDepth, 1), "Flanger Depth",
         percentRange, 65.0f, percentageAttributes));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::flangerFeedback, 1), "Flanger Feedback",
-        juce::NormalisableRange<float>(-100.0f, 100.0f, 0.1f), 25.0f,
+        juce::NormalisableRange<float>(-100.0f, 100.0f, 0.0f), 25.0f,
         percentageAttributes));
     // Extra Flanger sound-design parameters. Defaults preserve the previous
     // sine sweep, 90-degree stereo offset, base delay and unfiltered sound.
@@ -797,11 +829,11 @@ VortexAudioProcessor::createParameterLayout()
         });
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::flangerPhase, 1), "Flanger Phase",
-        juce::NormalisableRange<float>(0.0f, 180.0f, 1.0f), 90.0f,
+        juce::NormalisableRange<float>(0.0f, 180.0f, 0.0f), 90.0f,
         flangerPhaseText));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::flangerOffset, 1), "Flanger Offset",
-        juce::NormalisableRange<float>(0.0f, 12.0f, 0.1f), 0.0f,
+        juce::NormalisableRange<float>(0.0f, 12.0f, 0.0f), 0.0f,
         flangerOffsetText));
     layout.push_back(std::make_unique<APC>(
         juce::ParameterID(ParameterIds::flangerShape, 1), "Flanger Wave",
@@ -834,7 +866,7 @@ VortexAudioProcessor::createParameterLayout()
         percentRange, 80.0f, percentageAttributes));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::mix, 1), "Mix",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 35.0f,
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.0f), 35.0f,
         juce::AudioParameterFloatAttributes().withLabel("%")
             .withStringFromValueFunction([](float value, int)
             { return juce::String(2.0f * value - 100.0f, 1); })
@@ -842,7 +874,7 @@ VortexAudioProcessor::createParameterLayout()
             { return juce::jlimit(0.0f, 100.0f, 50.0f + 0.5f * text.getFloatValue()); })));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::output, 1), "Output", outputRange,
-        0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
+        0.0f, numericAttributes("dB", 1)));
     // Phaser's additional controls stay available to host automation and sequencer.
     // Compact readouts keep the exact same font as every other effect knob.
     const auto phaserFrequencyText = juce::AudioParameterFloatAttributes()
@@ -859,7 +891,7 @@ VortexAudioProcessor::createParameterLayout()
         });
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::phaserCenter, 1), "Phaser Centre",
-        juce::NormalisableRange<float>(75.0f, 7500.0f, 1.0f, 0.35f),
+        juce::NormalisableRange<float>(75.0f, 7500.0f, 0.0f, 0.35f),
         680.0f, phaserFrequencyText));
     const auto feedbackText = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction([](float value, int)
@@ -872,7 +904,7 @@ VortexAudioProcessor::createParameterLayout()
         });
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::phaserFeedback, 1), "Phaser Feedback",
-        juce::NormalisableRange<float>(-90.0f, 90.0f, 0.1f), 20.0f,
+        juce::NormalisableRange<float>(-90.0f, 90.0f, 0.0f), 20.0f,
         feedbackText));
     const auto stereoText = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction([](float value, int)
@@ -885,7 +917,7 @@ VortexAudioProcessor::createParameterLayout()
         });
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::phaserStereo, 1), "Phaser Stereo Phase",
-        juce::NormalisableRange<float>(0.0f, 180.0f, 1.0f), 70.0f,
+        juce::NormalisableRange<float>(0.0f, 180.0f, 0.0f), 70.0f,
         stereoText));
     layout.push_back(std::make_unique<APB>(
         juce::ParameterID(ParameterIds::bypass, 1), "Bypass", false));
@@ -924,19 +956,19 @@ VortexAudioProcessor::createParameterLayout()
             bankName + " Unipolar Negative", false));
         layout.push_back(std::make_unique<APF>(
             juce::ParameterID(vortex::sequencer::bankId("sequencerAttack", bank), 1), bankName + " Attack",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f,
             targetDepthAttributes));
         layout.push_back(std::make_unique<APF>(
             juce::ParameterID(vortex::sequencer::bankId("sequencerRelease", bank), 1), bankName + " Release",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f,
             targetDepthAttributes));
         layout.push_back(std::make_unique<APF>(
             juce::ParameterID(vortex::sequencer::bankId("sequencerPeak", bank), 1), bankName + " Depth",
-            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.0f,
             sequencerDepthOffsetAttributes));
         layout.push_back(std::make_unique<APF>(
             juce::ParameterID(vortex::sequencer::bankId("sequencerMove", bank), 1), bankName + " Offset",
-            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.0f,
             sequencerDepthOffsetAttributes));
         for (int step = 0; step < vortex::sequencer::stepCount; ++step)
             layout.push_back(std::make_unique<APF>(
@@ -975,12 +1007,12 @@ VortexAudioProcessor::createParameterLayout()
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID("sequencerGateShortLength", 1),
         "Sequencer Gate Short Length",
-        juce::NormalisableRange<float>(0.10f, 0.60f, 0.01f), 0.50f,
+        juce::NormalisableRange<float>(0.10f, 0.60f, 0.0f), 0.50f,
         targetDepthAttributes));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID("sequencerGateLongLength", 1),
         "Sequencer Gate Long Length",
-        juce::NormalisableRange<float>(0.65f, 0.95f, 0.01f), 0.90f,
+        juce::NormalisableRange<float>(0.65f, 0.95f, 0.0f), 0.90f,
         targetDepthAttributes));
     for (int step = 0; step < vortex::sequencer::stepCount; ++step)
         layout.push_back(std::make_unique<APC>(
@@ -999,7 +1031,7 @@ VortexAudioProcessor::createParameterLayout()
     for (const auto* id : { "sequencerGateAttack", "sequencerGateRelease" })
         layout.push_back(std::make_unique<APF>(juce::ParameterID(id, 1),
             juce::String(id) == "sequencerGateAttack" ? "Gate Attack" : "Gate Release",
-            juce::NormalisableRange<float>(1.0f, 100.0f, 0.1f), 2.0f, gateTimeAttributes));
+            juce::NormalisableRange<float>(1.0f, 100.0f, 0.0f), 2.0f, gateTimeAttributes));
 
     // Independent wet-only output levels for the four engines.
     // 100% is unity, 0% is mute, and 200% is +6 dB of wet trim.
@@ -1007,7 +1039,7 @@ VortexAudioProcessor::createParameterLayout()
         layout.push_back(std::make_unique<APF>(
             juce::ParameterID(ParameterIds::effectLevelIds[i], 1),
             ParameterIds::effectLevelNames[i],
-            juce::NormalisableRange<float>(0.0f, 200.0f, 0.1f), 100.0f,
+            juce::NormalisableRange<float>(0.0f, 200.0f, 0.0f), 100.0f,
             percentageAttributes));
 
     // Pre-release parameters: keep the existing order for straightforward review.
@@ -1016,24 +1048,24 @@ VortexAudioProcessor::createParameterLayout()
         percentRange, 0.0f, percentageAttributes));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::chorusWidth, 1), "Chorus Width",
-        juce::NormalisableRange<float>(0.0f, 200.0f, 0.1f), 135.0f,
+        juce::NormalisableRange<float>(0.0f, 200.0f, 0.0f), 135.0f,
         percentageAttributes));
     // Pre-delay is the minimum nominal delay before the Chorus LFO sweep.
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::chorusPreDelay, 1), "Chorus Pre-Delay",
-        juce::NormalisableRange<float>(0.0f, 50.0f, 0.1f), 18.0f,
-        juce::AudioParameterFloatAttributes().withLabel("ms")));
+        juce::NormalisableRange<float>(0.0f, 50.0f, 0.0f), 18.0f,
+        numericAttributes("ms", 1)));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::doublerPitchDepth, 1), "Doubler Pitch Depth",
-        juce::NormalisableRange<float>(0.0f, 250.0f, 1.0f), 45.0f,
-        percentageAttributes));
+        juce::NormalisableRange<float>(0.0f, 250.0f, 0.0f), 45.0f,
+        numericAttributes("%", 0)));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::doublerPitchRate, 1), "Doubler Pitch Rate",
         percentRange, 40.0f, percentageAttributes));
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::doublerTiming, 1), "Doubler Timing",
-        juce::NormalisableRange<float>(0.0f, 800.0f, 1.0f, 0.35f), 63.0f,
-        juce::AudioParameterFloatAttributes().withLabel("ms")));
+        juce::NormalisableRange<float>(0.0f, 800.0f, 0.0f, 0.35f), 63.0f,
+        numericAttributes("ms", 0)));
     layout.push_back(std::make_unique<API>(
         juce::ParameterID(ParameterIds::doublerVoices, 1), "Doubler Voices", 1, 8, 4));
     const std::array<std::pair<const char*, const char*>, 4> enginePower {
@@ -1065,8 +1097,12 @@ VortexAudioProcessor::createParameterLayout()
                 layout.push_back(std::make_unique<APC>(juce::ParameterID(control.id,1),control.name,choices,juce::roundToInt(control.initial)));
                 continue;
             }
-            auto range = juce::NormalisableRange<float>(control.lo, control.hi, control.step);
             const juce::String id(control.id);
+            // Voice/repeat counts are genuinely discrete; every other
+            // numeric rotary spans its range continuously.
+            const bool discreteCount = id == "ensVoices" || id == "stuRepeats";
+            auto range = juce::NormalisableRange<float>(control.lo, control.hi,
+                discreteCount ? control.step : 0.0f);
             if (id == "rngRate") range.setSkewForCentre(100.0f);
             else if (id == "ensRate") range.setSkewForCentre(0.8f);
             else if (id == "rotRate") range.setSkewForCentre(2.0f);
@@ -1074,10 +1110,14 @@ VortexAudioProcessor::createParameterLayout()
             else if (id == "rotAccel") range.setSkewForCentre(1.0f);
             else if (id == "dimRate") range.setSkewForCentre(0.9f);
             layout.push_back(std::make_unique<APF>(juce::ParameterID(control.id, 1),
-                control.name, range, control.initial));
+                control.name, range, control.initial,
+                numericAttributes("", control.step >= 1.0f ? 0 : control.step >= 0.1f ? 1 : 2)));
         }
         layout.push_back(std::make_unique<APB>(juce::ParameterID(engine.powerId, 1), engine.powerName, false));
     }
+    layout.push_back(std::make_unique<APC>(
+        juce::ParameterID("chorusMode", 1), "Chorus Mode",
+        juce::StringArray { "1", "2" }, 0));
     return { layout.begin(), layout.end() };
 }
 
@@ -1096,6 +1136,7 @@ void VortexAudioProcessor::bindParameterPointers()
         ext.enabled = bind(engine.powerId);
         for (size_t c=0; c<ext.controls.size(); ++c) ext.controls[c] = bind(engine.controls[c].id);
     }
+    raw.chorusMode = bind("chorusMode");
     raw.chorusRate = bind(ParameterIds::chorusRate);
     raw.chorusDepth = bind(ParameterIds::chorusDepth);
     raw.chorusVoices = bind(ParameterIds::chorusVoices);
@@ -1363,6 +1404,7 @@ bool VortexAudioProcessor::isBusesLayoutSupported(
 void VortexAudioProcessor::resetEffectState() noexcept
 {
     expansionBank.reset();
+    chorus2Engine.reset();
     for (auto& guide : expansionGuideDisplay) guide.count.store(0, std::memory_order_relaxed);
     for (auto& line : chorusDelay)
         std::fill(line.begin(), line.end(), 0.0f);
@@ -1495,6 +1537,7 @@ void VortexAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         line.assign(static_cast<size_t>(juce::jmax(4096,
             juce::roundToInt(currentSampleRate * 1.350))), 0.0f);
     expansionBank.prepare(currentSampleRate);
+    chorus2Engine.prepare(currentSampleRate);
     resetEffectState();
     const auto resetSmoother = [this](LinearSmoother& smoother, float value)
     {
@@ -1513,6 +1556,8 @@ void VortexAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         resetSmoother(ext.gain, load(ext.enabled) >= 0.5f ? 1.0f : 0.0f);
         for (size_t c=0; c<ext.controls.size(); ++c) resetSmoother(ext.smoothed[c], load(ext.controls[c]));
     }
+    chorusModeBlend.reset(currentSampleRate, 0.025);
+    chorusModeBlend.setCurrentAndTargetValue(load(raw.chorusMode) >= 0.5f ? 1.0f : 0.0f);
     resetSmoother(chorusRateValue, load(raw.chorusRate));
     resetSmoother(chorusLfoShapeValue, load(raw.chorusLfoShape));
     resetSmoother(chorusDepthValue, load(raw.chorusDepth));
@@ -1841,6 +1886,7 @@ void VortexAudioProcessor::processBlock(
     for (auto& ext : expansionParameters)
         if (ext.gain.getCurrentValue() <= 0.0f && ext.gain.getTargetValue() <= 0.0f)
             for (auto& control : ext.smoothed) control.skip(sampleCount);
+    chorusModeBlend.setTargetValue(load(raw.chorusMode) >= 0.5f ? 1.0f : 0.0f);
     chorusRateValue.setTargetValue(juce::jlimit(0.01f, 10.0f,
         sequenced(vortex::sequencer::chorusRateTargetChoice, raw.chorusRate)));
     chorusLfoShapeValue.setTargetValue(juce::jlimit(0.0f, 7.0f,
@@ -2083,6 +2129,9 @@ void VortexAudioProcessor::processBlock(
         const float bypass = bypassValue.getNextValue();
         const bool anyEffectAudible = bypass < 1.0f;
         const bool runChorus  = anyEffectAudible && effectGains[0] > 0.0000001f;
+        const float chorusMode = chorusModeBlend.getNextValue();
+        const bool runChorus1 = runChorus && chorusMode < 1.0f;
+        const bool runChorus2 = runChorus && chorusMode > 0.0f;
         const bool runPhaser  = anyEffectAudible && effectGains[1] > 0.0000001f;
         const bool runFlanger = anyEffectAudible && effectGains[2] > 0.0000001f;
         const bool runDoubler = anyEffectAudible && effectGains[3] > 0.0000001f;
@@ -2147,7 +2196,7 @@ void VortexAudioProcessor::processBlock(
         // while a dedicated primary tap prevents the regeneration from being
         // averaged away as more Chorus voices are enabled.
         float chorusFeedbackNormaliser = 1.0f;
-        if (runChorus)
+        if (runChorus1)
         {
             float chorusVoiceGainSum = 0.0f;
             float farthestChorusVoiceOffsetMs = 0.15f;
@@ -2254,7 +2303,7 @@ void VortexAudioProcessor::processBlock(
             // Stable phase positions: changing voice count crossfades voices,
             // rather than instantly retuning every previously active voice.
             auto& chorusLine = chorusDelay[c];
-            if (runChorus)
+            if (runChorus1)
             {
                 chorusLine[static_cast<size_t>(chorusWriteIndex)] =
                     sanitiseSample(input + chorusFeedback * chorusFeedbackSample[c], 16.0f);
@@ -2666,12 +2715,49 @@ void VortexAudioProcessor::processBlock(
                 channelWet *= doublerWetGain;
         }
         // Stereo width alters the wet sides, without changing dry input level.
-        if (runChorus && activeChannels == 2)
+        if (runChorus1 && activeChannels == 2)
         {
             const float mid = 0.5f * (chorusSamples[0] + chorusSamples[1]);
             chorusSamples[0] = mid + chorusWidth * (chorusSamples[0] - mid);
             chorusSamples[1] = mid + chorusWidth * (chorusSamples[1] - mid);
         }
+        // Chorus 2 has independent delay history and feedback. Both engines
+        // run only during a 25 ms mode crossfade; the inactive engine merely
+        // observes input so selecting it cannot expose stale delay history.
+        if (runChorus2)
+        {
+            vortex::chorus2::Guide guide;
+            const bool publishGuide = sample == sampleCount - 1 && chorusMode >= 0.5f;
+            const auto alternate = chorus2Engine.process({ effectInputL, effectInputR },
+                activeChannels == 1, chorusRate, chorusDepth, chorusPreDelay,
+                chorusFeedback, chorusWidth, chorusLfoShape, voiceGains,
+                publishGuide ? &guide : nullptr);
+            for (int channel = 0; channel < activeChannels; ++channel)
+            {
+                const auto c = static_cast<size_t>(channel);
+                chorusSamples[c] = runChorus1
+                    ? chorusSamples[c] + chorusMode * (alternate[c] - chorusSamples[c])
+                    : alternate[c];
+            }
+            if (publishGuide)
+            {
+                finalChorusVoiceMs = guide.positions;
+                finalChorusVoiceCount = guide.count;
+                finalChorusMinimumMs = guide.low;
+                finalChorusMaximumMs = guide.high;
+                if (guide.count > 0)
+                {
+                    finalChorusMs[0] = finalChorusMs[1] = guide.positions[0];
+                    for (int voice = 1; voice < guide.count; ++voice)
+                    {
+                        const float position = guide.positions[static_cast<size_t>(voice)];
+                        finalChorusMs[0] = juce::jmin(finalChorusMs[0], position);
+                        finalChorusMs[1] = juce::jmax(finalChorusMs[1], position);
+                    }
+                }
+            }
+        }
+        else chorus2Engine.observe({ effectInputL, effectInputR });
         // All four trims are wet-only and per-sample smoothed.
         const std::array<float, 4> engineLevels {
             effectLevelValues[0].getNextValue(),
@@ -2770,7 +2856,7 @@ void VortexAudioProcessor::processBlock(
         // Deliberately non-harmonic clock ratios create an evolving ensemble.
         constexpr std::array<float, 8> chorusSpeedRatios {
             0.86f, 1.09f, 0.93f, 1.19f, 0.78f, 1.27f, 1.03f, 1.39f };
-        if (runChorus)
+        if (runChorus1)
             for (size_t v = 0; v < chorusVoicePhases.size(); ++v)
             {
                 const double previous = chorusVoicePhases[v];

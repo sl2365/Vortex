@@ -95,19 +95,24 @@ The master power button bypasses Vortex's effect processing as a whole. Disabled
 
 ##### Chorus
 
-Adds moving, layered copies of the original sound. Use it for subtle width, lush ensembles or stronger swirling modulation.
+Adds moving, layered copies of the original sound. Use the numbered LEDs next to CHORUS to select one mode:
+
+- **1:** Original Vortex multi-voice chorus.
+- **2:** Independent short-delay stereo chorus with a prominent quadrature stereo delayed voice, retuned against the supplied dry and effected reference. DEPTH increases delayed signal, delay centre, excursion and modulation speed together; zero DEPTH is transparent.
+
+Both modes share the existing knobs and LEVEL. Selecting a mode is saved with the preset/project; switching crossfades the two engines without changing the Chorus power state.
 
 | Control | What it does |
 |---|---|
-| **RATE** | Sets modulation speed, from 0.01 to 10 Hz. |
-| **DEPTH** | Sets delay-time modulation, from 0 to 24 ms. |
+| **RATE** | Sets modulation speed, 0.01 to 10 Hz. Mode 2 scales its sweep speed with DEPTH; RATE 0.65 gives a 5 Hz sweep at approximately 15.34 ms DEPTH; the upper range extends beyond the original reference. |
+| **DEPTH** | Mode 1: delay-time modulation, 0–24 ms. Mode 2: progressively increases the delayed signal level, centre delay, sweep (up to 3.75 ms either side of centre) and modulation speed. The previous 23.70 ms setting is now reached at 15.00 ms. |
 | **FEEDBK** | Adds regeneration, from 0 to 100%, for more pronounced modulation. |
 | **WIDTH** | Sets stereo width, from 0 to 200%. |
-| **VOICES** | Selects 1 to 8 chorus voices; more voices can produce a denser, wider sound. |
-| **PRE DLY** | Sets the starting delay, from 0 to 50 ms. |
+| **VOICES** | Selects 1 to 8 chorus voices; more voices can produce a denser, wider sound. Mode 2 adds layers without reducing the main chorus voice. |
+| **PRE DLY** | Sets the starting delay, from 0 to 50 ms. Mode 2 scales this setting into its depth-dependent delay centre. |
 | **WAVE** | Selects one of eight LFO shapes. |
 
-For a gentle chorus, begin with low Feedback and moderate Rate and Depth. For a bigger ensemble, increase Voices and Width before adding Feedback.
+Continuous knobs throughout Vortex move without fixed-step snapping; bipolar knobs retain their centre detent, and discrete counts and choices retain their steps. For a gentle chorus, begin with low Feedback and moderate Rate and Depth. For a bigger ensemble, increase Voices and Width before adding Feedback. To hear Mode 2 at its reference settings, enable Chorus only, select mode 2, set RATE to 0.65 Hz, PRE DLY to 18 ms, VOICES to 1, WIDTH to 100%, FDBK to 0%, WAVE to Sine and Chorus LEVEL to 100%. Set master MIX to +100% (0% is half wet) and sweep DEPTH from 0 to about 15.34 ms for the original reference, or higher for more intense modulation. Adjust OUT for headroom.
 
 ##### Phaser
 
@@ -266,6 +271,8 @@ The top-row preset area allows you to step through presets, open the preset brow
 
 Right-click a preset for Copy, Paste, a separator and Delete; confirmed deletion moves the file to the system Recycle Bin or Trash. Vortex preset files use the `.vortexpreset` extension and are kept in the plug-in's portable Presets folder.
 
+Old presets load using the original factory defaults for any missing parameter or blank value, not the settings of the currently loaded sound. Saving the preset writes all current parameters, including newly added controls. See file compatibility below.
+
 To save a sequencer pattern, use **Save Sequence...** in the step-grid menu. Saved `.vortexseq` files appear in the sequencer's **USER** selection list. Sequences are stored separately from complete effect presets.
 
 #### Portable data location
@@ -291,7 +298,7 @@ The folder is created when needed, including a Default preset folder and factory
 - **Context help:** Move the pointer over a control to read its short explanation at the bottom of the interface.
 - **Bypassed effects:** Their controls stay editable, although the knobs and guides are dimmed.
 
-- **Fine adjustment:** Hold Shift before dragging or while scrolling a rotary or individual sequencer target Depth or Phase for one-fifth sensitivity. The master and browser MIX display dry as -100%, centre as 0%, and wet as 100%, with the original internal mix range unchanged.
+- **Fine adjustment:** Hold Shift before dragging or while scrolling a rotary or individual sequencer target Depth or Phase for one-fifth sensitivity. All bipolar rotaries catch their exact neutral position during drag or scroll; fine adjustment can leave the centre by one legal increment. The master and browser MIX display dry as -100%, centre as 0%, and wet as 100%, with the original internal mix range unchanged.
 
 - **Middle-click** any supported knob to restore its original INIT/default parameter value. **Left double-click** restores the value in the loaded/saved preset state. Right or middle double-click does not trigger this preset reset.
 - **GUI Zoom:** Click the logo (hand cursor) for the compact GUI Zoom menu, 75–300% in 25% increments. The header displays the current zoom percentage, including custom sizes set by dragging the bottom-right resize handle; a matching menu option is ticked. Click the logo again to dismiss the popup. Ordinary resizing and menu selection affect this DAW instance; **Set as Default** is the only action that changes the global initial zoom in `Vortex_Data/Settings/Settings.ini`.
@@ -348,7 +355,7 @@ The build script does **not** install the plug-in automatically. The README scre
 
 | Item | Value |
 |---|---|
-| Current version | **v1.32.2** |
+| Current version | **v1.33.4** |
 | Plug-in format | Windows x64 VST3 audio effect |
 | Company | Dead Channel Audio |
 | Manufacturer / plug-in codes | `sl23` / `vtx1` |
@@ -361,9 +368,9 @@ The build script does **not** install the plug-in automatically. The README scre
 
 ## Testing
 
-Standalone C++17/UBSan checks using stand-in JUCE interfaces passed 1,728,000 routed Gate frame comparisons against Template, phase/ownership tests, compatible-state checks, theme persistence and backdrop rendering logic. Actual JUCE UI and audio rendering were not tested. The source has undergone static consistency checks, but the **v1.32.2 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
+Standalone C++17/UBSan checks using stand-in JUCE interfaces passed 1,728,000 routed Gate frame comparisons against Template, phase/ownership tests, compatible-state checks, theme persistence and backdrop rendering logic. Chorus 2 also passed standalone checks covering 4,411,392 frames, with additional voice-count tests and source-aligned measurements using the supplied reference recording. The prior reference amount is reachable at about 15.34 ms; the supplied Vortex screenshot setting of 23.70 ms in v1.33.3 now corresponds to 15.00 ms in v1.33.4 (standalone comparison on the recorded input: approximately 0.016% relative RMS error). An extracted C++ parameter-layout check with stand-in JUCE interfaces verified unchanged IDs, ranges, defaults and skew, with continuous rotary parameters and preserved discrete selections. Actual JUCE UI and full host audio rendering were not tested. The source has undergone static consistency checks, but the **v1.33.4 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
 
-The current thirteen-engine parameter layout uses state schema 10. Compatible schemas 5, 7, 8 and 9 load by stable IDs, with missing keys filled from factory defaults; current saves write complete schema 10. Schema 6 is rejected because its continuous Shape values are incompatible with the later discrete Wave choices. The original 118 target indices are unchanged; bank-control and Gate envelope targets are appended. Legacy duplicate targets retain their first owner; duplicate current-schema assignments are rejected.
+The thirteen-engine parameter layout uses state schema 11, which adds the Chorus mode (defaults to 1). Verified schemas 5–10 load by stable IDs; schema 6 uses factory defaults for its four obsolete continuous Shape values rather than interpreting them as discrete WAVE choices. All 132 existing target indices are unchanged. Older or schema-less files retain compatible settings; unverified numerical target assignments default rather than risk addressing a different parameter. Missing values use factory defaults. Legacy duplicate targets retain their first owner; duplicate current-schema assignments, malformed values, future schemas and unrelated files are rejected. Save/Save As writes the complete current state.
 
 ### Release checklist
 

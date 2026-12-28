@@ -1,5 +1,38 @@
 # Vortex — Changelog
 
+## v1.33.4 — Earlier Chorus 2 response and continuous knobs (2026-12-28)
+
+- Retain the measured Chorus 2 sound with a progressive Depth response. The user's previous 23.70 ms setting is reproduced at 15.00 ms using the same other controls. Full Depth extends the previous amount by 25% for stronger modulation; cap the feedback loop multiplier at its former maximum. Keep exact dry output at zero, live delay guides and Chorus 1 DSP.
+- Remove fixed-step quantisation from continuous effect, sequencer/Gate, mix, output and theme rotaries. Retain previous display precision, existing normalised skew and range limits, bipolar-only centre detents (including the encoded MIX neutral), Shift-fine adjustment and all parameter IDs. True voice/repeat counts and choice parameters remain stepped; sequencer step/target data is unchanged.
+- Standalone old/new engine comparison on the supplied dry phrase at the user's screenshot settings gave approximately 0.016% relative RMS error for old Depth 23.70 versus new 15.00. Passed 4,411,392 C++17/UBSan Chorus frames, preset/detent checks and an extracted parameter-layout comparison (stand-in JUCE interfaces: 99 formerly quantised continuous rotary parameter entries). Windows build/UI and host listening remain to be verified. Existing Chorus 2 presets keep their stored Depth value but will sound stronger; lower Depth to recover the previous amount.
+
+## v1.33.3 — Chorus 2 measured reference model (2026-12-28)
+
+- Identify the Chorus 2 reference against the repeated dry input, including its delay trajectory and direct/delayed signal levels. At full Depth with reference settings: 0.5 direct gain, 1.0 delayed gain, 22.5 ms delay centre, +/-3 ms sinusoidal sweep at 5 Hz, and quadrature stereo phase. Depth jointly scales the delay, excursion, rate and signal blend; other controls still adjust these independently.
+- Restore reference-style linear fractional-delay interpolation, preserve slew limiting and smoothing for discontinuous LFO shapes, and retain separately normalised additional voices and independent feedback. No changes to Chorus 1, mixer routing, presets, parameter IDs or GUI layout.
+- Document the reference test settings and bipolar MIX behaviour. For an isolated Chorus 2 comparison, use MIX +100%, Chorus LEVEL 100%, and zero Feedback rather than the factory -30% MIX.
+- Phase-aligned actual C++ engine replay at the reference maximum, including the recording's clipping only in the comparison, gave approximately 0.055% relative RMS error against the recorded reference (previous engine approximately 82%). Passed 4,411,392 standalone C++17/UBSan Chorus frames, voice-count comparisons and preset/detent checks. Full Windows JUCE build and host listening remain to be verified.
+
+## v1.33.2 — Chorus 2 reference-based retuning (2026-12-28)
+
+- Retune the independent Chorus 2 from measurements of the supplied repeating reference phrase. Replace the faint delayed layer with a prominent, depth-controlled moving signal and a decreasing direct contribution; use a shorter, depth-dependent sweep and centre delay.
+- Depth now also progressively raises the base modulation speed. Rate remains independently controllable and the primary pair retains its level regardless of VOICES; additional voices remain a separate layer. Preserve zero-depth transparency, mode switching, live guides, Chorus 1 DSP, parameter IDs and preset compatibility.
+- Updated Chorus control tooltips to describe the two modes. Passed 4,411,392 standalone C++17/UBSan Chorus frames and preset/detent regression checks. At high Depth on the repeated reference input, the relative RMS change from dry increased from approximately 0.53 to 1.12 (reference 0.93); these measurements are not proof of an identical sound. Windows JUCE build and listening verification remain outstanding.
+
+## v1.33.1 — Chorus 2 audibility and voice layering (2026-12-28)
+
+- Keep the main stereo chorus voice at constant gain independently of the selected voice count. Additional voices form a separately normalised layer, retaining the main sweep rather than averaging it away.
+- Make Chorus 2 more audible at low and moderate Depth settings using a progressive amount and excursion curve. Retain exact zero-depth transparency, all seven controls, independent feedback and the original Chorus 1.
+- Smooth the short-delay modulation using quadrature stereo motion and four-point cubic interpolation.
+- Standalone C++17/UBSan regression passed 4,411,392 Chorus frames and preset/detent tests. Reference-input measurement at default modulation controls showed approximately 3.7 times the previous stereo side RMS with eight voices; increasing voice count no longer weakened the measured sweep. Windows JUCE build and subjective sound remain to be verified in the host.
+
+## v1.33.0 — Second Chorus mode, legacy preset completion and centre detents (2026-12-28)
+
+- Add an independent reference-inspired Chorus 2 mode with its own short-delay feedback and modulation engine, zero-depth transparency, progressive stereo spread, all existing Chorus controls, live delay markers and a 25 ms crossfade between modes. Two numbered, mutually exclusive LEDs use the Afterglow Multi-Tap LED style. Chorus 1 remains the original default; shared controls retain stable IDs, and the mode is saved and host-automatable.
+- Restore old presets/projects with missing parameter children, missing or blank values and missing schema metadata using immutable factory defaults. Verified schemas 5–10 retain valid target choices; schema 6 restores factory Wave settings for the four incompatible continuous Shape controls. Unverified catalogues default numeric target assignments while preserving compatible stable-ID values. Save/Save As writes complete current schema 11; retain project-only MIDI and global theme separation.
+- Port identical Template v0.1.82 centre-detent headers to every attached bipolar rotary and explicit MIX neutral (50 internally). Normal, fine drag and scroll catch zero, without snapping typed, automated or restored values.
+- Standalone C++17/UBSan tests passed 4,411,392 Chorus 2 frames across sample rates, waveforms, voice counts and depth settings, plus stereo growth, zero-depth, missing-field, completed-state reload, invalid data rejection and centre-detent tests. Original Chorus DSP arithmetic and other effect parameters are retained. Windows JUCE build and subjective match to the supplied Whisk recording still require host verification. Resources excluded.
+
 ## v1.32.2 — Build warning fix (2026-12-21)
 
 - Address MSVC C4723 (potential divide by zero) in the modulation-wave smoothing helper with an explicitly nonzero denominator. Preserve the zero-delay Phaser path and existing delay slew limiting.

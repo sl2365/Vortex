@@ -4,6 +4,7 @@
 #include <JuceHeader.h>
 #include "VortexSequencer.h"
 #include "VortexExpansion.h"
+#include "VortexChorus2.h"
 #include "FxLevelPins.h"
 #include <array>
 #include <cstdint>
@@ -180,7 +181,7 @@ public:
     }
 private:
     static templateTheme::SharedThemeStore& sharedTheme();
-    static constexpr int stateSchemaVersion = 10;
+    static constexpr int stateSchemaVersion = 11;
     std::atomic<vortex::levelPins::Packed> levelPins { 0 };
     static constexpr int channelCount = 2;
     static constexpr int maxPhaserStages = 12;
@@ -188,6 +189,7 @@ private:
 
     struct ParameterPointers
     {
+        std::atomic<float>* chorusMode = nullptr;
         std::atomic<float>* chorusRate = nullptr;
         std::atomic<float>* chorusDepth = nullptr;
         std::atomic<float>* chorusVoices = nullptr;
@@ -303,6 +305,8 @@ private:
         doublerTightnessValue, doublerDetuneValue, doublerSpreadValue,
         doublerPitchDepthValue, doublerPitchRateValue, doublerTimingValue;
     std::array<LinearSmoother, 8> chorusVoiceGain {};
+    LinearSmoother chorusModeBlend;
+    vortex::chorus2::Engine chorus2Engine;
     std::array<LinearSmoother, 8> doublerVoiceGain {};
     std::array<LinearSmoother, 4> effectEnabledValues {};
     struct ExpansionParameters
