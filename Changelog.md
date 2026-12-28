@@ -1,5 +1,14 @@
 # Vortex — Changelog
 
+## v1.33.6 — FX page selection recall (2026-12-28)
+
+- Keep the selected FX page in processor-owned instance state so closing or recreating the editor after focus loss no longer resets the radio buttons and panels to page 1. Save the page with DAW project state, independent of sound presets and other instances. Older states without the field leave the current page unchanged; new instances start on page 1.
+- Standalone extracted-state tests passed selection and host-state round trips for all four pages, instance independence, invalid/legacy fields, host change notification and preset isolation. Full Windows/PHI GUI behaviour remains to be verified. No DSP, parameter, schema or layout changes.
+
+## v1.33.5 — Chorus mode tooltip cleanup (2026-12-28)
+
+- Remove the repeated Chorus 1/2 names from the mode-selector tooltips, retaining the capitalised heading and description. No DSP or control changes.
+
 ## v1.33.4 — Earlier Chorus 2 response and continuous knobs (2026-12-28)
 
 - Retain the measured Chorus 2 sound with a progressive Depth response. The user's previous 23.70 ms setting is reproduced at 15.00 ms using the same other controls. Full Depth extends the previous amount by 25% for stronger modulation; cap the feedback loop multiplier at its former maximum. Keep exact dry output at zero, live delay guides and Chorus 1 DSP.

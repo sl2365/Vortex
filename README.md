@@ -164,7 +164,7 @@ For a natural double, start with several voices, moderate Spread and short Timin
 
 ### FX pages 2–4 — Additional modulation
 
-Select FX pages 1–4 using the radio group beside the logo. All additional engines start off and have six controls, a power LED, live guide and separate LEVEL on FX 4.
+Select FX pages 1–4 using the radio group beside the logo. The selected page is remembered for each plug-in instance, including when its editor is closed and reopened or its DAW project is restored; effect presets do not change it. All additional engines start off and have six controls, a power LED, live guide and separate LEVEL on FX 4.
 
 All knobs and power switches are host-automatable. Knobs support MIDI Learn and assignment to any of the 16 slots in each sequencer (132 available targets). Randomise affects the current page while preserving power, levels and shared controls.
 
@@ -355,7 +355,7 @@ The build script does **not** install the plug-in automatically. The README scre
 
 | Item | Value |
 |---|---|
-| Current version | **v1.33.4** |
+| Current version | **v1.33.6** |
 | Plug-in format | Windows x64 VST3 audio effect |
 | Company | Dead Channel Audio |
 | Manufacturer / plug-in codes | `sl23` / `vtx1` |
@@ -368,7 +368,7 @@ The build script does **not** install the plug-in automatically. The README scre
 
 ## Testing
 
-Standalone C++17/UBSan checks using stand-in JUCE interfaces passed 1,728,000 routed Gate frame comparisons against Template, phase/ownership tests, compatible-state checks, theme persistence and backdrop rendering logic. Chorus 2 also passed standalone checks covering 4,411,392 frames, with additional voice-count tests and source-aligned measurements using the supplied reference recording. The prior reference amount is reachable at about 15.34 ms; the supplied Vortex screenshot setting of 23.70 ms in v1.33.3 now corresponds to 15.00 ms in v1.33.4 (standalone comparison on the recorded input: approximately 0.016% relative RMS error). An extracted C++ parameter-layout check with stand-in JUCE interfaces verified unchanged IDs, ranges, defaults and skew, with continuous rotary parameters and preserved discrete selections. Actual JUCE UI and full host audio rendering were not tested. The source has undergone static consistency checks, but the **v1.33.4 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
+Standalone C++17/UBSan checks using stand-in JUCE interfaces passed 1,728,000 routed Gate frame comparisons against Template, phase/ownership tests, compatible-state checks, theme persistence and backdrop rendering logic. Chorus 2 also passed standalone checks covering 4,411,392 frames, with additional voice-count tests and source-aligned measurements using the supplied reference recording. The prior reference amount is reachable at about 15.34 ms; the supplied Vortex screenshot setting of 23.70 ms in v1.33.3 now corresponds to 15.00 ms in v1.33.4 (standalone comparison on the recorded input: approximately 0.016% relative RMS error). An extracted C++ parameter-layout check with stand-in JUCE interfaces verified unchanged IDs, ranges, defaults and skew, with continuous rotary parameters and preserved discrete selections. Actual JUCE UI and full host audio rendering were not tested. The source has undergone static consistency checks, but the **v1.33.6 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
 
 The thirteen-engine parameter layout uses state schema 11, which adds the Chorus mode (defaults to 1). Verified schemas 5–10 load by stable IDs; schema 6 uses factory defaults for its four obsolete continuous Shape values rather than interpreting them as discrete WAVE choices. All 132 existing target indices are unchanged. Older or schema-less files retain compatible settings; unverified numerical target assignments default rather than risk addressing a different parameter. Missing values use factory defaults. Legacy duplicate targets retain their first owner; duplicate current-schema assignments, malformed values, future schemas and unrelated files are rejected. Save/Save As writes the complete current state.
 

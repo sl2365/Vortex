@@ -208,10 +208,10 @@ private:
     std::unique_ptr<PumperEnvelopeGraph> pumperGraph;
     juce::Label effectPageHeading;
     std::array<dca::compactRadio::LedLabelToggle, 4> effectPageButtons;
-    static constexpr int effectPageCount = 1 + (vortex::expansion::engineCount + 3) / 4;
+    static constexpr int effectPageCount = VortexAudioProcessor::effectPageCount;
     static_assert(effectPageCount <= 4, "Update the page selector before adding more FX pages.");
     int effectPage = 0;
-    void setEffectPage(int page);
+    void setEffectPage(int page, bool remember = true);
     std::array<Dial*, 2> phaserDetailDials {};
     std::array<Dial*, 4> effectLevelDials {};
     static_assert(vortex::levelPins::count == 4 + vortex::expansion::engineCount);

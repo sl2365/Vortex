@@ -60,6 +60,22 @@ public:
         return instanceZoomPercent.load(std::memory_order_relaxed);
     }
 
+    // FX page is instance UI state, not an automatable sound parameter.
+    // The processor survives hosts closing/recreating the editor on focus loss.
+    static constexpr int effectPageCount = 1 + (vortex::expansion::engineCount + 3) / 4;
+    void setInstanceEffectPage(int page, bool notifyHost = true)
+    {
+        if (page < 0 || page >= effectPageCount)
+            return;
+        const int previous = instanceEffectPage.exchange(page, std::memory_order_relaxed);
+        if (notifyHost && previous != page)
+            updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+    }
+    int getInstanceEffectPage() const noexcept
+    {
+        return instanceEffectPage.load(std::memory_order_relaxed);
+    }
+
     bool isMidiLearnTarget(const juce::String& id) const;
     void nudgeSequencerPattern(bool gates, int displacement, int bank = 0);
     static juce::Array<juce::File> listUserSequences();
@@ -401,5 +417,6 @@ private:
     juce::ValueTree factoryParameterState;
     juce::Result completeCompatibleState(juce::ValueTree&, bool hostState);
     std::atomic<int> instanceZoomPercent { -1 };
+    std::atomic<int> instanceEffectPage { 0 };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VortexAudioProcessor)
 };

@@ -4134,6 +4134,7 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
     : AudioProcessorEditor(&p), processor(p)
 {
     processor.serviceComponentTheme(true);
+    effectPage = processor.getInstanceEffectPage();
     const auto storedSettings = loadInterfaceSettings();
     defaultZoomPercent = storedSettings.scalePercent;
 #if defined(VORTEX_HAS_BACKGROUND_PNG)
@@ -4294,8 +4295,8 @@ VortexAudioProcessorEditor::VortexAudioProcessorEditor(VortexAudioProcessor& p)
         button.getProperties().set("midiLearnId", "chorusMode");
         button.setClickingTogglesState(false);
         button.setName("Chorus " + number);
-        button.setTooltip(mode == 0 ? "Chorus 1 | Original multi-voice chorus."
-                                    : "Chorus 2 | Reference-matched short-delay stereo chorus. Depth sets effect strength, sweep and speed.");
+        button.setTooltip(mode == 0 ? "Original multi-voice chorus."
+                                    : "Reference-matched short-delay stereo chorus. Depth sets effect strength, sweep and speed.");
         content.addAndMakeVisible(button);
         button.onClick = [this, mode]
         {
@@ -5146,10 +5147,12 @@ void VortexAudioProcessorEditor::setPresetBrowserOpen(bool shouldOpen)
     updatePresetBrowserVisibility();
 }
 
-void VortexAudioProcessorEditor::setEffectPage(int page)
+void VortexAudioProcessorEditor::setEffectPage(int page, bool remember)
 {
     if (page<0 || page>=effectPageCount) return;
     effectPage=page;
+    if (remember)
+        processor.setInstanceEffectPage(page);
     for (size_t i=0; i<effectPageButtons.size(); ++i)
         effectPageButtons[i].setToggleState(static_cast<int>(i)==effectPage,juce::dontSendNotification);
     juce::String pageHelp;
@@ -6942,6 +6945,11 @@ void VortexAudioProcessorEditor::updateGuiTick()
     }
 
     updateThemeDialogStacking();
+    // A project can also restore its instance UI state with the editor open.
+    // Refresh the radio group and panels without writing the value back.
+    const int requestedPage = processor.getInstanceEffectPage();
+    if (requestedPage != effectPage)
+        setEffectPage(requestedPage, false);
     if (displayedLevelPins != processor.getLevelPins()) refreshLevelPins();
     if (midiLearnOverlay != nullptr && midiLearnOverlay->isVisible())
         midiLearnOverlay->refresh();

@@ -583,6 +583,7 @@ juce::Result VortexAudioProcessor::savePresetToFile(
         return juce::Result::fail("Invalid sequencer targets: each parameter may be assigned only once.");
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     state.removeProperty("currentPresetPath", nullptr);
+    state.removeProperty("instanceFxPage", nullptr);
     state.setProperty("fxLevelPins", static_cast<int>(getLevelPins()), nullptr);
     const auto xml = state.createXml();
     if (xml == nullptr)
@@ -2977,6 +2978,7 @@ void VortexAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     state.setProperty("fxLevelPins", static_cast<int>(getLevelPins()), nullptr);
     state.setProperty("instanceGuiZoom", getInstanceZoom(), nullptr);
+    state.setProperty("instanceFxPage", getInstanceEffectPage(), nullptr);
     writeMidiMappingsToState(state);
     if (const auto xml = state.createXml())
         copyXmlToBinary(*xml, destination);
@@ -2988,6 +2990,12 @@ void VortexAudioProcessor::setStateInformation(const void* data, int size)
     if (xml == nullptr || ! xml->hasTagName("VortexParameters"))
         return;
     auto state = juce::ValueTree::fromXml(*xml);
+    // Read optional host-only metadata before the shared compatibility
+    // routine rebuilds the parameter tree. Missing/invalid metadata must
+    // not reset a running instance, and a new instance starts on page 1.
+    double savedPage = -1.0;
+    const bool hasPage = dca::presetState::number(state.getProperty("instanceFxPage"), savedPage)
+        && savedPage >= 0.0 && savedPage < effectPageCount && std::floor(savedPage) == savedPage;
     if (completeCompatibleState(state, true).failed())
         return;
     if (!validateSequencerTargetState(state)) return;
@@ -2996,6 +3004,8 @@ void VortexAudioProcessor::setStateInformation(const void* data, int size)
     const int zoom = static_cast<int>(state.getProperty("instanceGuiZoom", -1));
     if (zoom >= 75 && zoom <= 300) setInstanceZoom(zoom);
     state.removeProperty("instanceGuiZoom", nullptr);
+    if (hasPage)
+        setInstanceEffectPage(static_cast<int>(savedPage), false);
     setLevelPins(static_cast<vortex::levelPins::Packed>(static_cast<int>(state.getProperty("fxLevelPins", 0))));
     setSavedParameterState(state);
     parameters.replaceState(state);
