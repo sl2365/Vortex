@@ -1,5 +1,14 @@
 # Vortex — Changelog
 
+## v1.34.0 — Template v0.1.91 sequencer, envelope follower and hard steps (2027-01-01)
+
+- Add the shared ENV follower panel: independent power, INT/EXT detector-only sidechain, live graph, sensitivity, attack/release, detection HP/LP, bipolar depth and 16 bipolar target slots. Save the selected bank, ENV view and expansion state per DAW instance. Add two theme colour roles.
+- Introduce Env Played, Env Step, Normal, Played and Step Direction Modes for all three banks, with the existing traversal directions and alphabetical menus. Migrate legacy Played to Forward + Played; preserve its reserved automation index. MIDI chords advance only once per phrase. ENV triggers use the shared hysteresis and edge summary.
+- Use the shared mirrored response for switch and choice targets in all polarities, including shaped Depth/Offset; evaluate Bypass in Power space without changing its stored parameter. All thirteen FX power LEDs, main Power and Chorus 1/2 can be dragged and animate. Preserve all 132 original target indices and append ten new destinations.
+- Bypass ordinary parameter ramps for active targets at zero SQ ATT/REL or in Step modes; retain normal automation and intrinsic effect transitions. GT ATT/REL now start at 0 ms, exactly bypassing both Gate envelope stages for the corresponding edge while retaining their nonzero behaviour. Keep Vortex's wet-bus routing, thirteen engines, Chorus 2, guides, mixer and FX page recall.
+- Copy the Template circular Seq Link design, bounded LED glows, smooth GUI knob travel and centre-detent interaction. Keep continuous knobs unquantised; older presets continue loading with factory defaults for missing values and save complete state. State schema 12 maintains the existing IDs and verified legacy compatibility.
+- Standalone C++17/UBSan checks passed 36,360 mirrored-selector/Bypass cases and 2,000,000 Gate frames against Template, plus shaped Depth, MIDI phrase clocks, ENV detector, target catalogue, hard ramps and actual extracted preset functions. Parameter-layout comparison confirmed all 477 legacy IDs/defaults and 59 added parameters. The actual processing callback also passed stand-in JUCE checks for MIDI chords, mirrored FX/Bypass, hard ramps, Chorus mode, INT/EXT detector, sidechain isolation and native bypass. Windows JUCE compilation, actual host audio and enlarged GUI verification remain outstanding.
+
 ## v1.33.6 — FX page selection recall (2026-12-28)
 
 - Keep the selected FX page in processor-owned instance state so closing or recreating the editor after focus loss no longer resets the radio buttons and panels to page 1. Save the page with DAW project state, independent of sound presets and other instances. Older states without the field leave the current page unchanged; new instances start on page 1.

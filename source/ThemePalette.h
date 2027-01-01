@@ -17,7 +17,7 @@ enum Role : std::size_t { background, panel, inset, border, text, value, track, 
     targetRow, targetKnob, learnOutline, learnArmed, learnBadge, learnBadgeBorder,
     information, effectAccent, mainPanelBackground, sequencerPanelBackground,
     effectTop, effectBottom, sequencer1, sequencer2, sequencer3, chorusHeader, phaserHeader, doublerHeader, flangerHeader,
-    sweepTrack, sweepInactiveTrack, sweepRange, sweepMarker, sweepMarkerAlt, count };
+    sweepTrack, sweepInactiveTrack, sweepRange, sweepMarker, sweepMarkerAlt, envelopeInput, envelopeTrace, count };
 struct RoleInfo { const char* key; const char* title; std::uint32_t factory; };
 inline const std::array<RoleInfo, count> roles {{
     {"background", "Window background", 0xff1b2026},
@@ -69,7 +69,9 @@ inline const std::array<RoleInfo, count> roles {{
     {"sweepInactiveTrack", "Inactive sweep guide track", 0xff353a3f},
     {"sweepRange", "Sweep guide range", 0xffc63b3b},
     {"sweepMarker", "Sweep guide marker", 0xffff8e76},
-    {"sweepMarkerAlt", "Sweep guide alternate marker", 0xfff4d577}
+    {"sweepMarkerAlt", "Sweep guide alternate marker", 0xfff4d577},
+    {"envelopeInput", "Envelope detector input", 0xff929ba8},
+    {"envelopeTrace", "Envelope follower / targets", 0xffb5d887}
 }};
 struct Palette
 {

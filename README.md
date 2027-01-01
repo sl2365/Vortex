@@ -242,13 +242,33 @@ When an effect is switched off, its guide becomes a stationary grey track withou
 
 ### 32-step sequencer
 
-Open the expandable sequencer panel to automate Vortex's controls rhythmically. It provides **three independent banks**, each with **32 steps**, **16 parameter target slots**, individual target Depth and Phase, host sync or free-run timing, direction and waveforms. The Gate pattern is shared.
+Open the expandable sequencer panel to automate Vortex's controls rhythmically. It provides **three independent banks**, each with **32 steps**, **16 parameter target slots**, individual target Depth and Phase, host sync or free-run timing, direction and waveforms. The Gate pattern is shared, and the independent ENV follower provides signal-driven modulation.
 
 1. Click SEQ to open the panel. The green LED in the SEQ button powers modulation globally. Use the SEQ 1/2/3 radios to choose which bank to edit, and each adjacent green LED to enable that bank. All enabled banks play together. SEQ 1 starts enabled, SEQ 2/3 disabled, with Sine selected in each bank.
 2. Draw a pattern by clicking or dragging vertically in the step grid, scroll to raise or lower a step in any polarity, or choose a waveform preset. Hover or edit a step to see its number and value. Hold Shift before dragging, or while scrolling, for one-fifth sensitivity.
-3. Drag a supported parameter label's `::` assignment handle into a target slot, or select a target in the slot controls. Each parameter can belong to only one bank; dropping an owned target onto another bank offers Keep or Move, with its Depth, Phase and enabled state retained.
+3. Drag a supported parameter label's `::` assignment handle or an FX power LED, Chorus 1/2 LED or the main Power button into a target slot. Each parameter can belong to only one bank; dropping an owned target onto another bank offers Keep or Move, with its Depth, Phase and enabled state retained.
 4. Enable the target and set its individual Depth to decide how strongly the pattern moves that parameter. Phase offsets the pattern position by 0–360° (360° is equivalent to 0°).
-5. Adjust the step range, direction, attack, release, depth and offset to refine the movement. ONCE plays the selected range once per MIDI note-on, then stops modulation; the shared Gate returns to open when SEQ 1 finishes its one-shot. Forward is the former Loop direction. DEPTH and OFFSET are bipolar knobs: DEPTH at 0% restores the original curve, -100% contracts toward neutral, and 100% expands every step to full magnitude without rewriting the stored pattern. Both knobs display 0% at centre and one decimal place elsewhere.
+5. Adjust the step range, direction, attack, release, depth and offset to refine the movement. ONCE plays the selected range once per MIDI note-on, then stops modulation; the shared Gate returns to open when SEQ 1 finishes its one-shot. Forward is the former Loop direction. The circular Link button locks the Start/End range. DEPTH and OFFSET are bipolar knobs: DEPTH at 0% restores the original curve, -100% contracts toward neutral, and 100% expands every step to full magnitude without rewriting the stored pattern. Both knobs display 0% at centre and one decimal place elsewhere. With SQ ATT and SQ REL both at zero (or in Step modes), owned targets with nonzero target depth bypass ordinary parameter ramps; engine-specific transitions remain intact. Hard steps can intentionally create audible clicks.
+
+Switch and selector targets follow the magnitude of the shaped pattern in all three polarities. At 100% target depth, a binary switch is on at or beyond ±50% and off below it. Power uses this convention even though its stored Bypass parameter is inverted. Assigned radio LEDs and enabled FX powers animate without rewriting their manual settings.
+
+#### Direction and Direction Mode
+
+Each bank has two menus. Direction chooses the pattern traversal (Bounce, Forward, Once, Random or Reverse); Direction Mode determines what drives it.
+
+| Direction Mode | Behaviour |
+|---|---|
+| **Env Played** | Runs the chosen direction from the beginning while the ENV detector is active. |
+| **Env Step** | Advances one step per ENV rising trigger, then holds. |
+| **Normal** | The default continuous clock, host-synced or free-running; Once triggers on MIDI note-on. |
+| **Played** | Starts on a new MIDI phrase and runs until its held notes are released. |
+| **Step** | Advances a single step per MIDI phrase/chord and holds until the next phrase. |
+
+Older saved Played directions migrate to Forward + Played. ENV trigger thresholds are 50% rising and 45% rearm; detector-trigger summaries are consumed on the following audio callback.
+
+#### Envelope follower
+
+Click **ENV** beside the SEQ selectors to open the independent envelope follower, and its green LED to enable it. The panel has a live detector/envelope graph, INT (main input) / EXT (optional detector-only sidechain), SENS, ATT, REL, HP, LP and bipolar DEPTH. Drag supported effect parameters into its sixteen target slots; target Depth is bipolar and each slot can be enabled independently. ENV follows sequencer modulation but never feeds its targets back into sequence or Gate controls. Its own controls can be assigned to the sequencers; ENV also drives Env Played and Env Step. The detector can be used with the SEQ master off. The lower-panel view and selected bank are remembered per DAW instance, separately from sound presets.
 
 The sequencer has its **own pattern waveforms**; these are separate from the Chorus, Phaser and Flanger WAVE knobs. Assigned effects can also be adjusted manually. When an effect is switched off, its knobs display the actual editable values rather than frozen sequencer-animated positions.
 
@@ -263,7 +283,7 @@ The sequencer's gate section has four mutually exclusive radio choices: INPUT, E
 | **EFFECT** | Only the combined effected (wet) signal. |
 | **OUTPUT** | Both dry and effected signals together. |
 
-Create a gate pattern with open and closed steps, then choose the routing mode that suits the result. The Gate has separate SHORT (10–60%) and LONG (65–95%) step lengths, plus GT ATT and GT REL (1–100 ms, default 2 ms). Its two-stage smoothing reduces clicks, including route changes and Gate OFF. Gate uses SEQ 1 timing but runs independently of the master and all three modulation-bank LEDs. Gate OFF does not stop modulation.
+Create a gate pattern with open and closed steps, then choose the routing mode that suits the result. The Gate has separate SHORT (10–60%) and LONG (65–95%) step lengths, plus GT ATT and GT REL (0–100 ms, default 2 ms). At zero, the corresponding opening or closing edge is instantaneous; nonzero values retain the two-stage envelope, including route changes and Gate OFF. Gate uses SEQ 1 timing but runs independently of the master and all three modulation-bank LEDs. Gate OFF does not stop modulation.
 
 ### Presets and sequences
 
@@ -319,7 +339,7 @@ The editor follows GUI zoom. All Vortex instances share one active theme, includ
 
 #### Sequencer Colours
 
-The global Theme Editor contains Sequencer 1, Sequencer 2 and Sequencer 3 colour roles. The selected bank colour is used for its steps and assigned parameter headings. Gate steps always use Sequencer 1's colour. The old preset HSL controls and colour lock have been removed.
+The global Theme Editor contains Sequencer 1, Sequencer 2, Sequencer 3, Envelope detector input and Envelope follower / targets colour roles. The selected bank colour is used for its steps and assigned parameter headings. Gate steps always use Sequencer 1's colour. The old preset HSL controls and colour lock have been removed.
 
 ### MIDI Learn
 
@@ -355,7 +375,7 @@ The build script does **not** install the plug-in automatically. The README scre
 
 | Item | Value |
 |---|---|
-| Current version | **v1.33.6** |
+| Current version | **v1.34.0** |
 | Plug-in format | Windows x64 VST3 audio effect |
 | Company | Dead Channel Audio |
 | Manufacturer / plug-in codes | `sl23` / `vtx1` |
@@ -368,9 +388,9 @@ The build script does **not** install the plug-in automatically. The README scre
 
 ## Testing
 
-Standalone C++17/UBSan checks using stand-in JUCE interfaces passed 1,728,000 routed Gate frame comparisons against Template, phase/ownership tests, compatible-state checks, theme persistence and backdrop rendering logic. Chorus 2 also passed standalone checks covering 4,411,392 frames, with additional voice-count tests and source-aligned measurements using the supplied reference recording. The prior reference amount is reachable at about 15.34 ms; the supplied Vortex screenshot setting of 23.70 ms in v1.33.3 now corresponds to 15.00 ms in v1.33.4 (standalone comparison on the recorded input: approximately 0.016% relative RMS error). An extracted C++ parameter-layout check with stand-in JUCE interfaces verified unchanged IDs, ranges, defaults and skew, with continuous rotary parameters and preserved discrete selections. Actual JUCE UI and full host audio rendering were not tested. The source has undergone static consistency checks, but the **v1.33.6 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
+Standalone C++17/UBSan checks using stand-in JUCE interfaces passed 1,728,000 routed Gate frame comparisons against Template, phase/ownership tests, compatible-state checks, theme persistence and backdrop rendering logic. Chorus 2 also passed standalone checks covering 4,411,392 frames, with additional voice-count tests and source-aligned measurements using the supplied reference recording. The prior reference amount is reachable at about 15.34 ms; the supplied Vortex screenshot setting of 23.70 ms in v1.33.3 now corresponds to 15.00 ms in v1.33.4 (standalone comparison on the recorded input: approximately 0.016% relative RMS error). An extracted C++ parameter-layout check with stand-in JUCE interfaces verified unchanged IDs, ranges, defaults and skew, with continuous rotary parameters and preserved discrete selections. For v1.34.0, shared C++17/UBSan tests passed 36,360 mirrored selector/Bypass comparisons and 2,000,000 Gate frames against Template v0.1.91. The extracted parameter layout retained all 477 legacy IDs/defaults, and extracted preset functions passed schema 11 migration, missing values and ENV assignment validation. Actual JUCE UI and full host audio rendering were not tested. The source has undergone static consistency checks, but the **v1.34.0 Windows build and complete DAW regression test have not been independently verified in this environment**. Before publishing a release, check all thirteen engines, live guides, waveform changes, gate routing, sequencer target assignments, presets, zoom, CPU use and stereo/mono behaviour in the intended hosts.
 
-The thirteen-engine parameter layout uses state schema 11, which adds the Chorus mode (defaults to 1). Verified schemas 5–10 load by stable IDs; schema 6 uses factory defaults for its four obsolete continuous Shape values rather than interpreting them as discrete WAVE choices. All 132 existing target indices are unchanged. Older or schema-less files retain compatible settings; unverified numerical target assignments default rather than risk addressing a different parameter. Missing values use factory defaults. Legacy duplicate targets retain their first owner; duplicate current-schema assignments, malformed values, future schemas and unrelated files are rejected. Save/Save As writes the complete current state.
+The thirteen-engine parameter layout uses state schema 12, adding Direction Mode and ENV. Verified schemas 5–11 load by stable IDs; schema 6 uses factory defaults for its four obsolete continuous Shape values rather than interpreting them as discrete WAVE choices. All 132 existing target indices are unchanged; Bypass, eight ENV controls and Chorus Mode extend the catalogue to 142. Older or schema-less files retain compatible settings; unverified numerical target assignments default rather than risk addressing a different parameter. Missing values use factory defaults. Legacy duplicate targets retain their first owner; duplicate current-schema assignments, malformed values, future schemas and unrelated files are rejected. Save/Save As writes the complete current state.
 
 ### Release checklist
 

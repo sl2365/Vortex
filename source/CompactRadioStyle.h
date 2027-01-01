@@ -49,14 +49,6 @@ public:
             const auto radius = smallSequencerDiameter * 0.5f;
             return delta.x * delta.x + delta.y * delta.y <= radius * radius;
         }
-        const bool ledOnly = static_cast<bool>(getProperties().getWithDefault("ledOnly", false));
-        const bool statusLedOnly = static_cast<bool>(getProperties().getWithDefault("statusLedOnly", false));
-        if (ledOnly || statusLedOnly)
-        {
-            const float d = static_cast<float>(juce::jmin(getWidth(), getHeight())) - 6.0f;
-            const auto led = juce::Rectangle<float>(d, d).withCentre(getLocalBounds().toFloat().getCentre());
-            return led.contains(static_cast<float>(x), static_cast<float>(y));
-        }
         const bool compact = static_cast<bool>(getProperties().getWithDefault("compactRadioToggle", false));
         const bool sequencer = static_cast<bool>(getProperties().getWithDefault("sequencerLabelStyle", false));
         const juce::Font font(compact ? juce::FontOptions(radioFontSize(*this), juce::Font::bold)
@@ -89,6 +81,14 @@ inline void configure(juce::ToggleButton& button)
     button.setMouseCursor(juce::MouseCursor::PointingHandCursor);
 }
 
+// Keep the full circular halo inside its component at every GUI scale.
+inline juce::Rectangle<float> unclippedGlow(juce::Rectangle<float> led, juce::Rectangle<float> bounds)
+{
+    const float clearance = juce::jmin(juce::jmin(led.getX() - bounds.getX(), bounds.getRight() - led.getRight()),
+                                      juce::jmin(led.getY() - bounds.getY(), bounds.getBottom() - led.getBottom()));
+    return led.expanded(juce::jlimit(0.0f, 3.0f, clearance));
+}
+
 inline void draw(juce::Graphics& g, juce::ToggleButton& button,
                  bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown,
                  const std::function<juce::Colour(juce::Colour)>& resolve = {})
@@ -115,7 +115,7 @@ inline void draw(juce::Graphics& g, juce::ToggleButton& button,
     if (active && enabled)
     {
         g.setColour(activeColour.withAlpha(0.20f));
-        g.fillEllipse(ledBounds.expanded(3.0f));
+        g.fillEllipse(unclippedGlow(ledBounds, bounds));
     }
 
     // Compact filter selectors use Transform's radio treatment: a dark

@@ -19,6 +19,7 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
     void mouseEnter(const juce::MouseEvent&) override;
     bool keyPressed(const juce::KeyPress&) override;
 
@@ -107,6 +108,7 @@ private:
         std::function<juce::String()> parameterIdProvider;
         bool dragHandleOnly = false;
         bool dragHandleRight = false;
+        bool fixedCaptionWidth = false;
         void setTargetAppearance(bool assigned, juce::Colour accent);
         void setUnassignedColour(juce::Colour colour);
         void refreshThemeColour();
@@ -126,6 +128,7 @@ private:
         juce::String help;
         juce::String fullCaption;
         juce::String parameterId;
+        int targetChoice = 0;
     };
 
     class LogoHotspot final : public juce::Component,
@@ -318,6 +321,8 @@ private:
     void refreshPresetList();
     void updatePresetNavigationDisplay();
     void setSequencerOpen(bool);
+    void storeLowerPanelState();
+    void restoreLowerPanelView();
     void showZoomMenu();
     void applyZoom(int percentage);
     void setZoomAsDefault();
@@ -375,6 +380,8 @@ private:
     juce::uint32 lastZoomMenuCloseMs = 0;
     int defaultZoomPercent = 100;
     int lastInstanceZoomSeen = -1;
+    bool envelopeViewSelected = false;
+    int selectedSequencerBank = 0;
     bool previousPresetKeyDown = false;
     bool nextPresetKeyDown = false;
     int selectedPresetBrowserColumn = 0;
